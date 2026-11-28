@@ -51,16 +51,17 @@ class GitHubRepoExtractor:
             "prescription", "treatment", "diagnosis", "telehealth", "ehr", "emr", "hospital", "pharma"
         ],
         "Astrology, Horoscope & Spiritual Consultation": [
-            "kundli", "horoscope", "astrology", "spiritual", "zodiac", "tarot",
-            "birth_chart", "consultation", "practitioner", "vedic", "numerology"
+            "kundli", "horoscope", "astrology", "astrologer", "astrologers", "spiritual",
+            "spirituality", "zodiac", "tarot", "birth_chart", "consultation",
+            "practitioner", "vedic", "numerology", "zenaura", "zenauraa", "vastu", "healing", "reiki"
         ],
         "EdTech, Learning Management & Student Portals": [
             "student", "course", "lesson", "quiz", "instructor", "grade",
             "school", "curriculum", "assignment", "education", "edtech", "tutor", "lecture", "exam"
         ],
         "Social Media, Community & Dating Platforms": [
-            "post", "feed", "like", "follow", "follower", "friend", "social", "dating",
-            "match", "timeline", "comment", "community", "dm", "story"
+            "feed", "like", "likes", "follow", "follower", "followers", "friend", "friends",
+            "social", "dating", "swipe", "timeline", "community", "dm", "story", "stories", "social_post"
         ],
         "Food Delivery, Restaurant & Quick Commerce": [
             "restaurant", "food", "menu", "dish", "cuisine", "delivery", "kitchen",
@@ -589,26 +590,39 @@ class GitHubRepoExtractor:
         code_text: str = ""
     ) -> Dict[str, Any]:
         """Analyzes combined text and actual code signals to identify business domain, data subjects, capabilities, and processing purposes."""
-        repo_name_str = (repo_info.get("repo_name", "") + " " + repo_info.get("source_url", "")).lower()
+        def _tokenize_identifiers(raw: str) -> str:
+            # Expand CamelCase and snake/kebab-case so compound symbols (e.g. AstrologerProfile) match cleanly.
+            expanded = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", raw or "")
+            return f"{raw or ''} {expanded.replace('_', ' ').replace('-', ' ')}".lower()
+
+        def _strip_http_verb(endpoint_str: str) -> str:
+            # Strip REST verbs (GET/POST/PUT/DELETE/PATCH) so HTTP POST routes don't trigger social-post signals.
+            return re.sub(r"^\s*(?:GET|POST|PUT|DELETE|PATCH|OPTIONS|HEAD|ALL)\b[\s:]+", "", endpoint_str or "", flags=re.IGNORECASE)
+
+        repo_name_str = _tokenize_identifiers(repo_info.get("repo_name", "") + " " + repo_info.get("source_url", ""))
         code_lower = (code_text or "").lower()
-        combined_text = (
-            repo_name_str + " " +
-            readme_text.lower() + " " +
-            " ".join(m.get("model_name", "").lower() for m in models) + " " +
-            " ".join(
-                f.get("field_name", "").lower()
-                for m in models
-                for f in m.get("fields", [])
-            ) + " " +
-            " ".join(r.get("endpoint", r.get("path", "")).lower() for r in routes)
-        )
+        model_names_text = _tokenize_identifiers(" ".join(m.get("model_name", "") for m in models))
+        field_names_text = _tokenize_identifiers(" ".join(
+            f.get("field_name", "")
+            for m in models
+            for f in m.get("fields", [])
+        ))
+        route_paths_text = _tokenize_identifiers(" ".join(
+            _strip_http_verb(r.get("endpoint", r.get("path", "")))
+            for r in routes
+        ))
+        primary_identity_text = f"{repo_name_str} {_tokenize_identifiers(readme_text)} {model_names_text}"
+        combined_text = f"{primary_identity_text} {field_names_text} {route_paths_text}"
         combined_full = combined_text + " " + code_lower
 
         domain_scores = {}
         for domain, kw_list in self.DOMAIN_KEYWORDS.items():
             score = 0
             for kw in kw_list:
-                score += len(re.findall(r"\b" + re.escape(kw) + r"\b", combined_text))
+                pat = r"\b" + re.escape(kw) + r"\b"
+                # Repo name, README, and core model names carry 3x stronger domain signal than URL/field fragments.
+                score += 3 * len(re.findall(pat, primary_identity_text))
+                score += len(re.findall(pat, f"{field_names_text} {route_paths_text}"))
             domain_scores[domain] = score
 
         # Determine primary domain
