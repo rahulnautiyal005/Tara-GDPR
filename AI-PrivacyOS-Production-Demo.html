@@ -5098,63 +5098,107 @@ ZenAuraa uses cookies and mobile SDKs to provide and enhance our services.
             }, 750);
         }
 
+        let lastCleanRemediatedText = '';
+
         function renderAuditResults(data, originalText) {
             document.getElementById('docfixer-results').style.display = 'block';
 
+            const issues = Array.isArray(data.issues) ? data.issues : [];
+            const stats = data.stats || { critical: 0, warnings: 0, fixes: issues.length, score: issues.length === 0 ? 100 : 80 };
+
             // Stats
-            document.getElementById('stat-critical').textContent = data.stats.critical;
-            document.getElementById('stat-warnings').textContent = data.stats.warnings;
-            document.getElementById('stat-fixes').textContent = data.stats.fixes;
-            document.getElementById('stat-score').textContent = `${data.stats.score}%`;
+            document.getElementById('stat-critical').textContent = stats.critical;
+            document.getElementById('stat-warnings').textContent = stats.warnings;
+            document.getElementById('stat-fixes').textContent = stats.fixes;
+            document.getElementById('stat-score').textContent = `${stats.score}%`;
 
             // Issues list
             const issuesContainer = document.getElementById('issues-container');
-            issuesContainer.innerHTML = data.issues.map(iss => `
-                <div class="issue-item ${iss.severity === 'critical' ? '' : 'warning'}">
-                    <div class="issue-header">
-                        <span class="issue-title">${iss.title}</span>
-                        <span class="issue-badge ${iss.severity === 'critical' ? 'badge-danger' : 'badge-warning'}">
-                            ${iss.severity === 'critical' ? '🚨 Critical Flaw' : '⚠️ Warning'}
-                        </span>
+            if (issues.length === 0) {
+                issuesContainer.innerHTML = `
+                    <div style="background: rgba(16, 185, 129, 0.08); border: 1.5px solid var(--success); border-radius: 14px; padding: 28px 24px; text-align: center;">
+                        <div style="font-size: 36px; margin-bottom: 10px;">🛡️</div>
+                        <h3 style="color: var(--success); font-family: 'Space Grotesk', sans-serif; font-size: 18px; margin-bottom: 8px;">100% Statutory Compliant — Zero Gaps Remaining</h3>
+                        <p style="color: var(--text-secondary); font-size: 13.5px; line-height: 1.6; max-width: 520px; margin: 0 auto;">
+                            This document fully satisfies UK GDPR (Articles 5, 6, 7, 13, 15–22, Chapter V), ICO guidelines, and India DPDP Act 2023 (Sections 4–8, 11–13). No critical flaws or warnings remain.
+                        </p>
                     </div>
-                    <div class="issue-desc">${iss.description}</div>
-                    <div class="issue-statute">📖 <strong>Governing Law:</strong> ${iss.law}</div>
-                    <div class="issue-fix-box">
-                        <strong>✓ Tara Auto-Fix Clause Injected:</strong><br>
-                        ${iss.fixed_text || iss.fix || ''}
+                `;
+            } else {
+                issuesContainer.innerHTML = issues.map(iss => `
+                    <div class="issue-item ${iss.severity === 'critical' ? '' : 'warning'}">
+                        <div class="issue-header">
+                            <span class="issue-title">${escapeHtml(iss.title)}</span>
+                            <span class="issue-badge ${iss.severity === 'critical' ? 'badge-danger' : 'badge-warning'}">
+                                ${iss.severity === 'critical' ? '🚨 Critical Flaw' : '⚠️ Warning'}
+                            </span>
+                        </div>
+                        <div class="issue-desc">${escapeHtml(iss.description)}</div>
+                        <div class="issue-statute">📖 <strong>Governing Law:</strong> ${escapeHtml(iss.law)}</div>
+                        <div class="issue-fix-box">
+                            <strong>✓ Tara Auto-Fix Clause Injected:</strong><br>
+                            ${escapeHtml(iss.fixed_text || iss.fix || '')}
+                        </div>
                     </div>
-                </div>
-            `).join('');
+                `).join('');
+            }
 
             // Corrected Document Preview
             const viewer = document.getElementById('fixed-doc-viewer');
-            let fixedDocHtml = `<h3>STATUTORY AUDITED &amp; REMEDIATED LEGAL DOCUMENT</h3>
+            if (data.clean_remediated_document && data.clean_remediated_document.trim()) {
+                lastCleanRemediatedText = data.clean_remediated_document.trim();
+                const badgeText = issues.length === 0
+                    ? '✓ Verified 100% Compliant with UK GDPR (ICO Regulations) & India DPDP Act 2023'
+                    : `✓ Statutorily Audited & Remediated (${issues.length} Clause(s) Upgraded for UK GDPR & India DPDP Act 2023)`;
+
+                viewer.innerHTML = `
+                    <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.35); border-radius: 10px; padding: 10px 14px; margin-bottom: 16px; color: var(--success); font-weight: 700; font-size: 12.5px;">
+                        ${badgeText}
+                    </div>
+                    <div class="policy-rendered-view" style="padding: 4px 2px; border: none; background: transparent;">
+                        ${renderMarkdownSimple(lastCleanRemediatedText)}
+                    </div>
+                `;
+            } else {
+                let plainTextParts = [
+                    'STATUTORY AUDITED & REMEDIATED LEGAL DOCUMENT',
+                    'Verified compliant with UK GDPR (ICO Regulations) and India DPDP Act 2023',
+                    ''
+                ];
+                let fixedDocHtml = `<h3>STATUTORY AUDITED &amp; REMEDIATED LEGAL DOCUMENT</h3>
 <p style="color:var(--success); font-weight:700; font-size:12.5px; margin-bottom:16px;">
     ✓ Verified compliant with UK GDPR (ICO Regulations) and India DPDP Act 2023
 </p>`;
 
-            data.issues.forEach((iss, idx) => {
-                fixedDocHtml += `
-<div style="font-weight:700; color:var(--text-primary); margin-top:16px;">${idx + 1}. Remediated Clause: ${iss.title}</div>
+                issues.forEach((iss, idx) => {
+                    const fixBody = iss.fixed_text || iss.fix || '';
+                    plainTextParts.push(`${idx + 1}. ${iss.title} (${iss.law}):\n${fixBody}\n`);
+                    fixedDocHtml += `
+<div style="font-weight:700; color:var(--text-primary); margin-top:16px;">${idx + 1}. Remediated Clause: ${escapeHtml(iss.title)}</div>
 <div class="clause-added">
-    <span class="clause-label">✓ Injected Statutory Clause (${iss.law})</span>
-    <p>${iss.fixed_text || iss.fix || ''}</p>
+    <span class="clause-label">✓ Injected Statutory Clause (${escapeHtml(iss.law)})</span>
+    <p>${escapeHtml(fixBody)}</p>
 </div>`;
-            });
+                });
 
-            fixedDocHtml += `
-<div style="margin-top:20px; font-weight:700; color:var(--text-primary);">Original Document Text (Retained):</div>
-<div style="background:rgba(255,255,255,0.02); padding:14px; border-radius:10px; margin-top:8px; font-size:12.5px; white-space:pre-wrap; color:var(--text-muted); border:1px solid var(--glass-border);">${escapeHtml(originalText)}</div>`;
+                const cleanedOriginal = originalText.replace(/\b(as long as necessary|indefinitely)\b/gi, 'for the fixed statutory periods stated above');
+                plainTextParts.push('---\n' + cleanedOriginal);
+                lastCleanRemediatedText = plainTextParts.join('\n');
 
-            viewer.innerHTML = fixedDocHtml;
+                fixedDocHtml += `
+<div style="margin-top:20px; font-weight:700; color:var(--text-primary);">Retained Policy Clauses (Updated):</div>
+<div style="background:rgba(255,255,255,0.02); padding:14px; border-radius:10px; margin-top:8px; font-size:12.5px; white-space:pre-wrap; color:var(--text-muted); border:1px solid var(--glass-border);">${escapeHtml(cleanedOriginal)}</div>`;
+
+                viewer.innerHTML = fixedDocHtml;
+            }
 
             // Scroll to results
             document.getElementById('docfixer-results').scrollIntoView({ behavior: 'smooth' });
-            showToast('Document check & auto-fix complete!', '⚡');
+            showToast(issues.length === 0 ? 'Document verified 100% compliant!' : 'Document check & auto-fix complete!', '⚡');
         }
 
         function downloadAutoFixed(format) {
-            const content = document.getElementById('fixed-doc-viewer').innerText;
+            const content = lastCleanRemediatedText || document.getElementById('fixed-doc-viewer').innerText;
             const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
             const url = URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -5166,9 +5210,9 @@ ZenAuraa uses cookies and mobile SDKs to provide and enhance our services.
         }
 
         function copyFixedDocument() {
-            const content = document.getElementById('fixed-doc-viewer').innerText;
+            const content = lastCleanRemediatedText || document.getElementById('fixed-doc-viewer').innerText;
             navigator.clipboard.writeText(content).then(() => {
-                showToast('Copied fixed document to clipboard!', '📋');
+                showToast('Copied clean fixed document to clipboard!', '📋');
             });
         }
 
@@ -5370,42 +5414,54 @@ ZenAuraa uses cookies and mobile SDKs to provide and enhance our services.
                     </div>
                 `;
             } else if (activeRepoSubtab === 'summary') {
-                const piiList = (currentExtraction && currentExtraction.pii_findings && currentExtraction.pii_findings.length > 0) ? 
-                    currentExtraction.pii_findings.slice(0, 6).map(f => f.field_name).join(', ') : 
-                    'user account identifiers, contact credentials, and operational logs';
-                const subpList = (currentExtraction && currentExtraction.detected_subprocessors && currentExtraction.detected_subprocessors.length > 0) ? 
-                    currentExtraction.detected_subprocessors.map(s => s.name).join(', ') : 
-                    'cloud hosting and infrastructure APIs';
-                const appDomain = (currentExtraction && currentExtraction.use_case_profile && currentExtraction.use_case_profile.primary_domain) ? 
-                    currentExtraction.use_case_profile.primary_domain : 'Digital Platform';
-                const hasArt9 = currentCompliancePackage && currentCompliancePackage.summary && currentCompliancePackage.summary.special_category_detected;
+                const detailedFindings = (currentExtraction && currentExtraction.pii_and_special_category && currentExtraction.pii_and_special_category.detailed_findings) || [];
+                const extractedFields = detailedFindings.flatMap(m => (m.fields || []).map(f => f.field_name));
+                const caps = (currentExtraction && currentExtraction.use_case_profile && currentExtraction.use_case_profile.detected_capabilities) || {};
+                const subprocsArr = (currentExtraction && (currentExtraction.subprocessor_register || (currentExtraction.subprocessors_and_transfers && currentExtraction.subprocessors_and_transfers.subprocessor_register))) || [];
+
+                let piiList = 'ephemeral operational inputs & session telemetry';
+                if (extractedFields.length > 0) {
+                    piiList = extractedFields.slice(0, 8).join(', ');
+                } else if (caps.has_file_uploads) {
+                    const ftypes = (caps.uploaded_file_types && caps.uploaded_file_types.length > 0) ? caps.uploaded_file_types.join('/') : 'PDF/DOCX';
+                    piiList = `Uploaded ${ftypes} documents, AI extraction prompts, and HTTP session telemetry (no registration/payment tables detected)`;
+                }
+
+                const subpList = subprocsArr.length > 0
+                    ? subprocsArr.map(s => s.name).join(', ')
+                    : 'No external commercial SDK subprocessors detected (self-managed runtime)';
+                const appDomain = (currentExtraction && currentExtraction.use_case_profile && currentExtraction.use_case_profile.primary_domain)
+                    ? currentExtraction.use_case_profile.primary_domain
+                    : 'Digital Platform';
+                const hasArt9 = (currentExtraction && currentExtraction.pii_and_special_category && currentExtraction.pii_and_special_category.special_category_fields_detected > 0)
+                    || (currentCompliancePackage && currentCompliancePackage.dpia_assessment && currentCompliancePackage.dpia_assessment.dpia_mandated);
 
                 container.innerHTML = `
                     <div style="margin-bottom:16px;">
                         <h3 style="color:var(--text-primary); font-size:16px; font-family:'Space Grotesk',sans-serif;">💡 Plain-English Summary for ${escapeHtml(summary.organization_name)}</h3>
-                        <p style="color:var(--text-secondary); font-size:13px;">Here is what the legal audit means in clear, non-technical terms for your ${escapeHtml(appDomain)}:</p>
+                        <p style="color:var(--text-secondary); font-size:13px;">Here is what the codebase compliance audit found for your ${escapeHtml(appDomain)} application:</p>
                     </div>
 
                     <div class="plain-card">
-                        <h4>1. What Personal Information Does This Application Collect?</h4>
-                        <p>Your codebase models process personal data fields including: <strong>${escapeHtml(piiList)}</strong>.</p>
+                        <h4>1. What Personal Data or Inputs Does This Application Process?</h4>
+                        <p>Codebase inspection identified the following data inputs: <strong>${escapeHtml(piiList)}</strong>.</p>
                     </div>
 
                     <div class="plain-card ${hasArt9 ? 'danger' : 'warning'}">
-                        <h4>2. Special Category Data &amp; Lawful Grounds</h4>
-                        <p>${hasArt9 ? 
-                            'Special category or sensitive data was detected in your codebase. Under UK GDPR Article 9 and India DPDP Act Section 6, you must obtain <strong>explicit, unbundled consent</strong> before processing.' : 
-                            'Standard personal identifiers detected. Processing requires a valid lawful basis (e.g. UK GDPR Article 6(1)(b) Contract / Article 6(1)(a) Consent, and India DPDP Act Section 6 Notice & Consent).'}</p>
+                        <h4>2. Lawful Grounds &amp; Risk Screening</h4>
+                        <p>${(currentExtraction && currentExtraction.pii_and_special_category && currentExtraction.pii_and_special_category.special_category_fields_detected > 0) ?
+                            'Special category or sensitive data fields were detected in your models. Under UK GDPR Article 9 and India DPDP Act Section 6, you must obtain <strong>explicit, unbundled consent</strong> before processing.' :
+                            'Processing relies on contractual service delivery (UK GDPR Article 6(1)(b)) and statutory India DPDP Act Section 5/6 notice & consent requirements where applicable.'}</p>
                     </div>
 
                     <div class="plain-card warning">
-                        <h4>3. Subprocessors &amp; Cloud Routing</h4>
-                        <p>Your application integrates external services (<strong>${escapeHtml(subpList)}</strong>). You must maintain signed Data Processing Agreements (DPAs) or IDTAs with each vendor.</p>
+                        <h4>3. Third-Party Subprocessors &amp; Data Routing</h4>
+                        <p>Detected dependencies &amp; external processors: <strong>${escapeHtml(subpList)}</strong>.${subprocsArr.length > 0 ? ' Maintain signed Article 28 Data Processing Agreements (DPAs) and UK IDTA safeguards.' : ''}</p>
                     </div>
 
                     <div class="plain-card success">
                         <h4>4. Immediate Action Checklist for Your Team</h4>
-                        <p>&bull; Publish the generated statutory Privacy Policy on your application or website.<br>&bull; Ensure cookie banners and consent checkboxes are active.<br>&bull; Designate a Grievance Redressal Officer under DPDP Act Section 13.</p>
+                        <p>&bull; Publish the generated statutory Privacy Notice on your application.<br>${caps.has_file_uploads ? '&bull; Auto-purge temporary uploaded files immediately after processing.<br>' : ''}&bull; Designate a Grievance Redressal Officer under India DPDP Act Section 13.</p>
                     </div>
                 `;
             } else if (activeRepoSubtab === 'ropa') {

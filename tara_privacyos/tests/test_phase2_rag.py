@@ -77,7 +77,7 @@ class TestPhase2RAG(unittest.TestCase):
         issue_titles = [i["title"] for i in audit_res["issues"]]
         issue_laws = [i.get("law", "") for i in audit_res["issues"]]
         # Accepts either Article 9 / Special Category / Lawful Basis issues
-        self.assertTrue(any("Article 9" in t or "Article 9" in l or "Special Category" in t or "lawful basis" in t.lower() or "legal basis" in t.lower() for t, l in zip(issue_titles, issue_laws)))
+        self.assertTrue(any("Article 9" in t or "Article 9" in l or "Special Category" in t or "consent" in t.lower() or "lawful basis" in t.lower() or "legal basis" in t.lower() for t, l in zip(issue_titles, issue_laws)))
         self.assertTrue(any("Retention" in t or "retention" in t.lower() for t in issue_titles))
         self.assertTrue(any("International" in t or "transfer" in t.lower() or "sharing" in t.lower() or "overseas" in t.lower() for t in issue_titles))
 

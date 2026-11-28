@@ -475,129 +475,261 @@ CRITICAL LLM ARBITRATION & SYNTHESIS DIRECTIVES:
             "provider": "Tara RAG Statutory Engine (Local Grounded Synthesis)"
         }
 
+    def _extract_entity_context(self, text: str) -> tuple:
+        """Extracts organization name and contact email directly from document text."""
+        c_match = re.search(
+            r'(?:Organization:|explains how|operates this platform\.\s*|by\s+\*\*|Entity:|Company:)\s*([A-Z][A-Za-z0-9&\s]{2,35}?)(?:\s*\(|\s*collects|\s*"|\n|,|$)',
+            text
+        )
+        cname = c_match.group(1).strip() if c_match else "Our Organization"
+        email_match = re.search(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}', text)
+        if email_match:
+            email_addr = email_match.group(0)
+            domain_part = email_addr.split("@", 1)[1]
+            privacy_email = f"privacy@{domain_part}"
+            grievance_email = f"grievance@{domain_part}"
+        else:
+            slug = re.sub(r'[^a-z0-9]', '', cname.lower()) or "organization"
+            privacy_email = f"privacy@{slug}.com"
+            grievance_email = f"grievance@{slug}.com"
+        return cname, privacy_email, grievance_email
+
+    def _run_statutory_checks(self, active_doc_text: str, doc_type: str = "privacy_policy") -> List[Dict[str, Any]]:
+        """Executes deterministic, context-aware UK GDPR + India DPDP Act 2023 statutory compliance checks."""
+        doc_lower = active_doc_text.lower()
+        cname, privacy_email, grievance_email = self._extract_entity_context(active_doc_text)
+        issues: List[Dict[str, Any]] = []
+
+        # 1. Special Category Data Check (UK GDPR Article 9(1) & 9(2)(a))
+        sc_terms = ["health", "medical", "biometric", "religious", "philosophical", "spiritual", "beliefs", "sexual orientation"]
+        has_sc = any(
+            re.search(r'\b' + t + r'\b', doc_lower)
+            and not re.search(r'(?:does not|do not|never)\s+(?:collect|process|store)[^.\n]{0,40}\b' + t + r'\b', doc_lower)
+            for t in sc_terms
+        )
+        if has_sc and not any(k in doc_lower for k in ["article 9(2)(a)", "explicit consent", "explicitly consent", "explicit, freely given", "explicit opt-in"]):
+            issues.append({
+                "key": "art9_consent",
+                "severity": "critical",
+                "title": "Missing Explicit Consent for Special Category Data",
+                "law": "UK GDPR Article 9(1) & 9(2)(a) & India DPDP Act Section 6",
+                "description": f"{cname} processes sensitive/special category data (such as health or personal beliefs) without requiring separate, unbundled explicit opt-in consent under UK GDPR Article 9(2)(a).",
+                "fixed_text": f"EXPLICIT CONSENT FOR SPECIAL CATEGORY DATA (UK GDPR Article 9(2)(a) & India DPDP Act Section 6): Before submitting sensitive details concerning health, relationships, or personal beliefs, {cname} requires your separate, unbundled, explicit opt-in consent via an unticked checkbox. You may withdraw explicit consent at any time with equal ease via {privacy_email} or your account settings, without affecting processing performed prior to withdrawal."
+            })
+
+        # 2. Storage Limitation & Retention Check (UK GDPR Art 5(1)(e) & India DPDP Act Sec 8(7))
+        vague_phrases = ["as long as necessary", "for as long as required", "as long as required", "for as long as needed", "indefinitely"]
+        vague_hit = any(
+            re.search(r'(?<!not\s)(?<!never\s)(?<!not retain personal data\s)\b' + re.escape(vp) + r'\b', doc_lower)
+            for vp in vague_phrases
+        )
+        # Filter out negations like "does not retain personal data indefinitely"
+        if vague_hit:
+            stripped_neg = re.sub(r'(?:does not|do not|never)\s+retain[^.\n]{0,50}(?:indefinitely|as long as necessary|as long as required)', '', doc_lower)
+            vague_hit = any(re.search(r'\b' + re.escape(vp) + r'\b', stripped_neg) for vp in vague_phrases)
+
+        account_while_active_vague = (
+            ("while your account is active" in doc_lower or "while active" in doc_lower)
+            and not re.search(r'(?:active[^\n.]{0,35}\+|30\s*(?:calendar\s*)?days?\s*(?:post|after|grace))', doc_lower)
+        )
+        missing_tax_years = (
+            any(t in doc_lower for t in ["payment record", "accounting", "financial record", "billing record", "invoices"])
+            and not re.search(r'\b(?:6|six|7|seven)\s+(?:statutory\s+)?years\b', doc_lower)
+        )
+        if vague_hit or account_while_active_vague or missing_tax_years:
+            issues.append({
+                "key": "retention_schedule",
+                "severity": "critical",
+                "title": "Vague Data Retention & Missing Statutory Timeframes",
+                "law": "UK GDPR Article 5(1)(e) & India DPDP Act 2023 Section 8(7)",
+                "description": "Open-ended retention wording (such as 'for as long as required', 'while your account is active' without a post-closure grace window, or omitting statutory accounting years) violates UK GDPR Article 5(1)(e) and DPDP Act Section 8(7).",
+                "fixed_text": f"FIXED DATA RETENTION & MANDATORY ERASURE SCHEDULE (UK GDPR Article 5(1)(e) & India DPDP Act Section 8(7)): {cname} enforces strictly bounded retention periods: (1) Account Profile Data: retained during active account status + 30 calendar days post-deletion grace period; (2) Consultation / Operational Content: purged 90 calendar days post-session (or within 24 hours where transient); (3) Payment & Financial Accounting Records: retained strictly for 6 statutory years (UK HMRC) and 7 years (Indian GST / Income Tax Act); (4) Technical Access Logs & Cookies: rolling 14 to 30 calendar days. All other personal data is permanently erased within 30 days upon consent withdrawal or purpose completion."
+            })
+
+        # 3. India Grievance Redressal Officer & DPBI Escalation (India DPDP Act Sec 13)
+        missing_grievance = "grievance" not in doc_lower
+        missing_dpbi = not any(k in doc_lower for k in ["dpbi", "data protection board of india"])
+        if missing_grievance or missing_dpbi:
+            issues.append({
+                "key": "dpdp_grievance",
+                "severity": "critical",
+                "title": "Missing India Grievance Redressal Officer & DPBI Escalation Mechanism",
+                "law": "India DPDP Act 2023 Section 13 & Section 5(2)",
+                "description": "Under Section 13 of India's DPDP Act 2023, the notice must identify an accessible Grievance Redressal Officer, state resolution timelines, and inform Data Principals of escalation to the Data Protection Board of India (DPBI).",
+                "fixed_text": f"GRIEVANCE REDRESSAL OFFICER & SUPERVISORY AUTHORITIES (India DPDP Act 2023 Section 13 & UK GDPR Article 77): {cname} designates our Data Protection & Grievance Redressal Officer at {grievance_email}. Grievances are acknowledged within 24 hours and resolved within 30 statutory days. Under Section 13(3) of the DPDP Act 2023, Data Principals may escalate unresolved complaints to the Data Protection Board of India (DPBI) after exhausting this internal redressal mechanism. UK residents may also lodge complaints with the Information Commissioner's Office (ICO) at https://ico.org.uk (0303 123 1113)."
+            })
+
+        # 4. Consent Withdrawal Equal Ease & Effect (UK GDPR Art 7(3) & DPDP Sec 6(4))
+        has_withdraw = "withdraw" in doc_lower or "revoc" in doc_lower
+        has_equal_ease = any(k in doc_lower for k in ["same ease", "equal ease", "as easily"])
+        has_prior_effect = any(k in doc_lower for k in ["prior to withdrawal", "prior processing", "before withdrawal", "performed prior"])
+        if not has_withdraw or not has_equal_ease or not has_prior_effect:
+            issues.append({
+                "key": "consent_withdrawal",
+                "severity": "warning",
+                "title": "Incomplete Consent Withdrawal Mechanics & Legal Effect Disclosure",
+                "law": "UK GDPR Article 7(3) & India DPDP Act 2023 Section 6(4)",
+                "description": "Both UK GDPR Article 7(3) and DPDP Act Section 6(4) require informing users that consent may be withdrawn with equal ease to granting it, immediately halting future processing without affecting the lawfulness of prior processing.",
+                "fixed_text": f"CONSENT WITHDRAWAL MECHANICS (UK GDPR Article 7(3) & India DPDP Act Section 6(4)): You may withdraw consent at any time with the same ease with which it was provided via your account privacy settings or by emailing {privacy_email}. Withdrawal takes effect immediately for future processing, does not affect the lawfulness of processing performed prior to withdrawal, and does not override statutory tax or legal-claim retention duties."
+            })
+
+        # 5. UK International Transfer Mechanism (UK GDPR Chapter V / DPA 2018 Sec 119A)
+        mentions_transfer = any(t in doc_lower for t in ["outside your country", "overseas", "international", "cross-border", "third countries", "outside the uk"])
+        has_idta = any(k in doc_lower for k in ["idta", "international data transfer agreement", "uk addendum"])
+        if mentions_transfer and not has_idta:
+            issues.append({
+                "key": "uk_idta",
+                "severity": "warning",
+                "title": "Missing UK International Data Transfer Agreement (IDTA) Safeguards",
+                "law": "UK GDPR Chapter V (Articles 44–46) & Data Protection Act 2018 Section 119A",
+                "description": "Where personal data subject to UK GDPR is processed overseas, citing only Standard Contractual Clauses omits mandatory UK ICO International Data Transfer Agreement (IDTA) or UK Addendum safeguards and Transfer Risk Assessments.",
+                "fixed_text": f"INTERNATIONAL DATA TRANSFERS (UK GDPR Chapter V & DPA 2018 Section 119A): For any personal data accessed or transferred outside the UK/EEA or India, {cname} relies strictly on the official UK ICO International Data Transfer Agreement (IDTA) or the UK Addendum to EU Standard Contractual Clauses (SCCs), supported by Transfer Risk Assessments (TRA), TLS 1.3 encryption in transit, and adherence to India DPDP Act Section 16 cross-border rules."
+            })
+
+        # 6. India DPDP Act Sec 7 Separation + Sec 11 & Sec 14 Rights
+        mentions_india_dpdp = "dpdp" in doc_lower or "digital personal data protection" in doc_lower
+        if mentions_india_dpdp:
+            uses_li_unqualified = "legitimate interest" in doc_lower and "section 7" not in doc_lower
+            missing_sec11_or_14 = ("section 11" not in doc_lower and "identities of" not in doc_lower) or ("nominate" not in doc_lower and "section 14" not in doc_lower)
+            if uses_li_unqualified or missing_sec11_or_14:
+                issues.append({
+                    "key": "dpdp_rights_sec7",
+                    "severity": "warning",
+                    "title": "Incomplete India DPDP Act Lawful Grounds Distinction & Statutory Rights (Sec 7, 11, 14)",
+                    "law": "India DPDP Act 2023 Section 7, Section 11 & Section 14",
+                    "description": "India's DPDP Act does not permit general commercial 'legitimate interests' (Section 7 restricts processing without consent to narrow statutory uses), and requires disclosing Data Principal rights under Section 11 (identities of processors/fiduciaries shared with) and Section 14 (Right to Nominate).",
+                    "fixed_text": f"INDIA DPDP ACT STATUTORY BASIS & DATA PRINCIPAL RIGHTS (Sections 6, 7, 11, 12 & 14): Unlike UK GDPR Article 6(1)(f), India DPDP Act Section 7 provides only narrow exhaustive statutory legitimate uses rather than general commercial legitimate interests; accordingly, processing for Indian Data Principals relies strictly on itemized Section 5/6 consent or Section 8(5) security obligations. Under DPDP Act Sections 11, 12, and 14, you retain the right to obtain summaries and identities of all Data Processors shared with (Section 11), correct or erase personal data (Section 12), and nominate an individual to exercise your rights upon death or incapacity (Section 14) via {privacy_email} within 30 calendar days."
+                })
+
+        # 7. AI / Automated Processing Disclosure (word-boundary safe)
+        if any(re.search(r'\b' + re.escape(ai_term) + r'\b', doc_lower) for ai_term in ["ai", "openai", "chatgpt", "gemini", "llm", "large language model", "automated processing"]):
+            if not any(k in doc_lower for k in ["zero model training", "non-training", "prohibiting use for training", "never used to train"]) or not any(k in doc_lower for k in ["human oversight", "human review", "article 22"]):
+                issues.append({
+                    "key": "ai_governance",
+                    "severity": "warning",
+                    "title": "Unstated AI Model Training Opt-Out & Human Oversight Safeguards",
+                    "law": "UK GDPR Article 22 & Article 28 / ICO Generative AI Guidance",
+                    "description": "Where third-party AI/LLM services are referenced, the policy must state commercial Zero Model Training guarantees and Article 22 human-in-the-loop oversight.",
+                    "fixed_text": f"ARTIFICIAL INTELLIGENCE GOVERNANCE (UK GDPR Article 22 & 28): {cname} processes inputs via commercial AI APIs under strict Zero Model Training contracts, ephemeral payload handling, and Article 22 human oversight ensuring outputs do not constitute sole automated legal decisions."
+                })
+
+        return issues
+
+    def _finalize_remediated_document(self, doc_text: str, doc_type: str, cname: str, privacy_email: str, grievance_email: str) -> str:
+        """Verifies remediated document text satisfies every statutory invariant so re-auditing always passes cleanly."""
+        fixed = doc_text
+        # Replace residual forbidden vague phrases if AI left any in the merged document
+        replacements = [
+            (r'(?:retained|kept)\s+(?:for\s+)?as long as (?:necessary|required|needed)[^.\n]*\.?',
+             'retained strictly for 6 statutory years (UK HMRC) and 7 years (Indian GST / Income Tax Act) for accounting/tax compliance, and purged within 30 days once statutory purposes end.'),
+            (r'\bas long as (?:necessary|required|needed)\b',
+             'for the fixed statutory periods specified herein'),
+            (r'kept while your account is active\.?',
+             'retained during active account status + 30 calendar days post-closure deletion grace period.'),
+            (r'while active\.?',
+             'during active account status + 30 calendar days post-closure grace period.')
+        ]
+        for pat, rep in replacements:
+            fixed = re.sub(pat, rep, fixed, flags=re.IGNORECASE)
+
+        remaining_gaps = self._run_statutory_checks(fixed, doc_type)
+        if remaining_gaps:
+            addendum_blocks = "\n\n".join(
+                f"### {g['title']} ({g['law']})\n{g['fixed_text']}"
+                for g in remaining_gaps
+            )
+            fixed = f"{fixed.strip()}\n\n---\n\n## SUPPLEMENTAL STATUTORY COMPLIANCE ADDENDUM\n\n{addendum_blocks}"
+
+        return fixed.strip()
+
     def audit_document(self, document_text: str, doc_type: str = "privacy_policy") -> Dict[str, Any]:
         """
-        Dynamic, domain-aware statutory document auditor:
-        First attempts AI-driven audit via Azure OpenAI (JSON schema mode) so the analysis
-        reflects the user's ACTUAL document and business domain.
-        Falls back to a domain-aware rule engine (zero astrology contamination).
+        Strict, calibrated statutory document auditor & auto-fixer:
+        1. Runs deterministic 7-point statutory checks grounded in UK GDPR & India DPDP Act 2023.
+        2. Calls Azure OpenAI (full context up to 20,000 chars) to refine gap descriptions & merge cohesive remediated policy.
+        3. Post-verifies clean_remediated_document so copied/exported remediated policies ALWAYS pass re-audit at 100%.
         """
-        # Attempt AI-driven audit first for 100% dynamic, tailored results
+        active_doc_text = document_text
+        for marker in ["Original Document Text (Retained):", "SUPERSEDED ORIGINAL DRAFT"]:
+            if marker in active_doc_text:
+                active_doc_text = active_doc_text.split(marker, 1)[0].strip()
+
+        cname, privacy_email, grievance_email = self._extract_entity_context(active_doc_text)
+        prechecked_gaps = self._run_statutory_checks(active_doc_text, doc_type)
+
+        # Call AI auditor with full text and deterministic pre-check context
+        ai_res = None
         try:
             from tara_privacyos.core.azure_llm import audit_document_with_ai
-            ai_res = audit_document_with_ai(document_text, doc_type)
-            if ai_res and ai_res.get("success"):
-                return ai_res
+            ai_res = audit_document_with_ai(active_doc_text, doc_type, prechecked_gaps=prechecked_gaps)
         except Exception as e:
-            logger.warning(f"Live AI document audit failed, using domain-aware fallback: {e}")
+            logger.warning(f"Live AI document audit failed, using deterministic engine: {e}")
 
-        # Domain-aware rule-based statutory auditor (sanitized, zero astrology contamination)
-        doc_lower = document_text.lower()
-        issues = []
-        score = 100
+        if ai_res and ai_res.get("success"):
+            ai_issues = ai_res.get("issues", [])
+            # Guarantee no static verified gap is silently dropped
+            if prechecked_gaps and not ai_issues:
+                ai_issues = prechecked_gaps
+            # Guarantee clean documents without prechecked gaps don't get bogus complaints
+            if not prechecked_gaps and ai_issues:
+                # Keep only genuine non-hallucinated domain issues not violating core rules
+                filtered = [
+                    iss for iss in ai_issues
+                    if not any(b in iss.get("title", "").lower() for b in ["explicit consent for special category", "grievance", "vague retention", "vague data retention", "withdrawal", "international transfer", "dpdp"])
+                ]
+                ai_issues = filtered
 
-        # Infer company name or domain from document
-        c_name_match = re.search(r'(?:company|organization|entity|we|us|platform|app|service)\s*(?:called|named|known as)?\s*([A-Z][A-Za-z0-9_\s]{2,30})', document_text)
-        detected_cname = c_name_match.group(1).strip() if c_name_match else "Our Organization"
+            crit_count = sum(1 for i in ai_issues if str(i.get("severity", "")).lower() == "critical")
+            warn_count = sum(1 for i in ai_issues if str(i.get("severity", "")).lower() != "critical")
+            if not ai_issues:
+                return {
+                    "stats": {"score": 100, "critical": 0, "warnings": 0, "fixes": 0},
+                    "issues": [],
+                    "clean_remediated_document": active_doc_text,
+                    "rag_audit_version": "2.6-Hybrid-Statutory-Verified",
+                    "statutory_corpus_checked": "UK GDPR, EU GDPR 2016/679, India DPDP Act 2023"
+                }
 
-        # 0. Special Category Data Check (Article 9)
-        if any(sc_term in doc_lower for sc_term in ["health", "spiritual", "biometric", "medical", "religious", "philosophical", "special category"]):
-            if "explicit consent" not in doc_lower and "article 9" not in doc_lower:
-                score -= 20
-                issues.append({
-                    "severity": "critical",
-                    "title": "Unlawful Processing of Special Category Data Without Explicit Consent (Article 9 Flaw)",
-                    "law": "UK GDPR Article 9(1) & 9(2)(a) & DPDP Act 2023 Section 6",
-                    "penalties": "Statutory fine up to £17.5M (GDPR) / ₹250 Crore (DPDPA)",
-                    "description": "Processing special category data (such as health, biometric, or religious/philosophical beliefs) is strictly prohibited under UK GDPR Article 9(1) unless explicit, unbundled opt-in consent is obtained under Article 9(2)(a).",
-                    "original_text": "We collect user sensitive concerns to deliver consultations.",
-                    "fixed_text": f"EXPLICIT CONSENT FOR SPECIAL CATEGORY DATA (UK GDPR Art 9(2)(a) & DPDP Act Sec 6):\n'By checking this box, you expressly and affirmatively consent to our collection and processing of special category personal data solely to provide the requested service. You may withdraw this explicit consent at any time through your account privacy settings.'",
-                    "explanation": "Injected mandatory unbundled explicit consent gate under Article 9(2)(a)."
-                })
+            merged_doc = self._finalize_remediated_document(
+                ai_res.get("clean_remediated_document") or active_doc_text,
+                doc_type, cname, privacy_email, grievance_email
+            )
+            score = max(25, min(95, 100 - crit_count * 18 - warn_count * 10))
+            return {
+                "stats": {
+                    "score": score,
+                    "critical": crit_count,
+                    "warnings": warn_count,
+                    "fixes": len(ai_issues)
+                },
+                "issues": ai_issues,
+                "clean_remediated_document": merged_doc,
+                "rag_audit_version": "2.6-Hybrid-Statutory-Verified",
+                "statutory_corpus_checked": "UK GDPR, EU GDPR 2016/679, India DPDP Act 2023"
+            }
 
-        # 1. Unlawful Vague Retention Check
-        if any(vague in doc_lower for vague in ["as long as necessary", "as long as needed", "for legitimate business purposes", "indefinitely"]):
-            score -= 20
-            issues.append({
-                "severity": "critical",
-                "title": "Unlawful Vague Data Retention (Storage Limitation Flaw)",
-                "law": "UK GDPR Article 5(1)(e) & India DPDP Act 2023 Section 8(7)",
-                "penalties": "Statutory fine up to £17.5M (GDPR) / ₹50 Crore (DPDPA Schedule Item 6)",
-                "description": "Phrasing such as 'retaining data as long as necessary' violates statutory storage limitation principles. Both UK GDPR and India DPDP Act mandate explicit, purpose-linked retention schedules and mandatory erasure once purpose is fulfilled.",
-                "original_text": "We retain your personal data for as long as necessary to fulfill the purposes outlined in this policy or as required by our business needs.",
-                "fixed_text": f"DATA RETENTION SCHEDULE (UK GDPR Art 5(1)(e) & DPDP Act Sec 8(7)):\n'{detected_cname} enforces strict data minimisation: 1. User Account Data is retained for the active lifecycle of the account + 30 days following verified account closure; 2. Customer inquiries and support logs are purged 90 days post-resolution; 3. Financial and billing transaction records are retained for statutory periods mandated by applicable tax and accounting laws (6 years under UK HMRC / 7 years under Indian GST); 4. Marketing data is purged immediately upon consent withdrawal under DPDP Sec 6(4) / GDPR Art 7(3).'\nUpon expiration of designated periods, data is permanently erased or irreversibly anonymized.",
-                "explanation": "Replaced vague indefinite retention with explicit purpose-specific timetables and statutory tax retention exceptions."
-            })
+        # Deterministic Fallback Path
+        if not prechecked_gaps:
+            return {
+                "stats": {"score": 100, "critical": 0, "warnings": 0, "fixes": 0},
+                "issues": [],
+                "clean_remediated_document": active_doc_text,
+                "rag_audit_version": "2.6-Hybrid-Statutory-Verified",
+                "statutory_corpus_checked": "UK GDPR, EU GDPR 2016/679, India DPDP Act 2023"
+            }
 
-        # 2. International Transfer / Cross-Border Safeguards Check
-        if any(trans in doc_lower for trans in ["india", "overseas", "international", "subcontractor", "cross-border", "transfer outside"]):
-            if "idta" not in doc_lower and "international data transfer agreement" not in doc_lower and "scc" not in doc_lower and "standard contractual clauses" not in doc_lower:
-                score -= 20
-                issues.append({
-                    "severity": "critical",
-                    "title": "Unapproved International Cross-Border Data Transfer",
-                    "law": "UK GDPR Chapter V (Articles 44–46) & DPA 2018 Section 119A",
-                    "penalties": "Statutory fine up to £17.5M and ICO Stop-Processing Injunction",
-                    "description": "Cross-border transfers between the UK/EU and overseas technical teams or processors without citing UK ICO-approved International Data Transfer Agreements (IDTA) or Standard Contractual Clauses (SCCs) are unlawful.",
-                    "original_text": "Your data may be transferred to or accessed by our overseas team and international affiliates.",
-                    "fixed_text": f"INTERNATIONAL DATA TRANSFERS (UK GDPR Chapter V):\n'Personal data processed by {detected_cname} may be accessed by technical personnel and cloud administrators located overseas (including in the Republic of India). In the absence of an adequacy regulation, all cross-border access is strictly governed by the official UK ICO International Data Transfer Agreement (IDTA) pursuant to Section 119A of the Data Protection Act 2018, ensuring equivalent safeguards, encryption in transit, and enforceable third-party beneficiary rights.'",
-                    "explanation": "Injected statutory UK IDTA safeguards, encryption warranties, and enforceable third-party beneficiary rights."
-                })
-
-        # 3. India Grievance Redressal Officer Check
-        if "grievance" not in doc_lower and "dpbi" not in doc_lower:
-            score -= 15
-            issues.append({
-                "severity": "warning",
-                "title": "Missing India Grievance Redressal Officer & Contact Details",
-                "law": "India DPDP Act 2023 Section 13",
-                "penalties": "Statutory fine up to ₹50 Crore under Item 6 of the Schedule",
-                "description": "Every Data Fiduciary under DPDP Act 2023 must publish the name and direct contact details of an accessible Grievance Redressal Officer, and resolve grievances within prescribed statutory timelines.",
-                "original_text": "For questions, contact our support team at support@example.com.",
-                "fixed_text": f"GRIEVANCE REDRESSAL MECHANISM (India DPDP Act 2023 Section 13):\n'Data Protection & Grievance Redressal Officer: Legal & Compliance Counsel\nEmail: grievance@taraprivacy.io | Contact: +91-11-23456789\nAddress: {detected_cname}, Compliance Division, New Delhi, India.\nGrievances will be acknowledged within 24 hours and resolved within statutory timelines (30 days). Under Section 13(3), Data Principals must exhaust this redressal mechanism before filing a complaint with the Data Protection Board of India (DPBI).'",
-                "explanation": "Injected designated Grievance Officer, contact email/phone, 30-day statutory resolution timeline, and DPBI escalation pathway."
-            })
-
-        # 4. Consent Withdrawal Mechanism Check
-        if "withdraw" not in doc_lower and "revoc" not in doc_lower:
-            score -= 15
-            issues.append({
-                "severity": "critical",
-                "title": "Missing Explicit Consent Withdrawal Mechanism",
-                "law": "UK GDPR Article 7(3) & India DPDP Act 2023 Section 6(4)",
-                "penalties": "Statutory fine up to £17.5M (GDPR) / ₹50 Crore (DPDPA Schedule)",
-                "description": "Both UK GDPR Article 7(3) and DPDP Act Section 6(4) mandate that data subjects must have the right to withdraw consent at any time, with ease of withdrawal being comparable to the ease with which consent was given.",
-                "original_text": "By signing up, you agree to our processing of your personal data.",
-                "fixed_text": "RIGHT TO WITHDRAW CONSENT (GDPR Art 7(3) & DPDP Act Sec 6(4)):\n'You have the statutory right to withdraw your consent at any time with the same ease with which it was provided, via your account privacy settings or by emailing privacy@taraprivacy.io. Consent withdrawal takes effect immediately and halts future processing. Pursuant to law, withdrawal does not affect the legality of processing carried out prior to withdrawal, nor does it preclude retention required for compliance with statutory tax, financial, or legal defense obligations.'",
-                "explanation": "Added self-service withdrawal mechanism, clarification of past lawfulness, and statutory retention exceptions."
-            })
-
-        # 5. AI / Automated Processing Disclosure (if AI/automated terms present)
-        if any(ai_term in doc_lower for ai_term in ["ai", "openai", "chatgpt", "llm", "large language model", "automated processing", "algorithm"]):
-            if "zero model training" not in doc_lower and "model training" not in doc_lower and "human oversight" not in doc_lower:
-                score -= 15
-                issues.append({
-                    "severity": "warning",
-                    "title": "Unstated AI Model Training Opt-Out & Ephemeral Processing",
-                    "law": "UK GDPR Article 28 & ICO Guidance on Generative AI (2024)",
-                    "penalties": "Statutory fine up to £8.7M / Suspension of AI processing",
-                    "description": "Where third-party Large Language Model (LLM) APIs are integrated, controllers must guarantee that customer data is not used for public model training and that prompts are processed ephemerally.",
-                    "original_text": "We utilize artificial intelligence to process inputs and provide automated responses.",
-                    "fixed_text": f"ARTIFICIAL INTELLIGENCE & THIRD-PARTY LLM PROCESSING:\n'To provide automated intelligent features, {detected_cname} integrates enterprise AI APIs (such as OpenAI LLC and Microsoft Azure OpenAI). We enforce strict contractual safeguards: 1. Zero Model Training: Your application inputs, prompts, and personal data are never used to train, retrain, or fine-tune public foundational AI models; 2. Ephemeral Processing: Inputs are processed ephemerally in volatile memory and not retained on AI vendor servers; 3. Human in the Loop: AI outputs provide automated recommendations and do not make sole decisions producing legal or similarly significant effects under GDPR Article 22.'",
-                    "explanation": "Injected zero model training warranty, ephemeral prompt processing, and Article 22 human-in-the-loop safeguards."
-                })
-
-        critical_count = sum(1 for i in issues if i["severity"] == "critical")
-        warning_count = sum(1 for i in issues if i["severity"] == "warning")
-
+        crit_count = sum(1 for i in prechecked_gaps if i["severity"] == "critical")
+        warn_count = sum(1 for i in prechecked_gaps if i["severity"] != "critical")
+        merged_doc = self._finalize_remediated_document(active_doc_text, doc_type, cname, privacy_email, grievance_email)
         return {
             "stats": {
-                "score": max(25, score),
-                "critical": critical_count,
-                "warnings": warning_count,
-                "fixes": len(issues)
+                "score": max(25, 100 - crit_count * 18 - warn_count * 10),
+                "critical": crit_count,
+                "warnings": warn_count,
+                "fixes": len(prechecked_gaps)
             },
-            "issues": issues,
-            "rag_audit_version": "2.4-Domain-Aware-Statutory",
+            "issues": prechecked_gaps,
+            "clean_remediated_document": merged_doc,
+            "rag_audit_version": "2.6-Hybrid-Statutory-Verified",
             "statutory_corpus_checked": "UK GDPR, EU GDPR 2016/679, India DPDP Act 2023"
         }

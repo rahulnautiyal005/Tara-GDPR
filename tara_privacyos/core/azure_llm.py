@@ -101,29 +101,64 @@ def ask_gdpr_copilot(query: str, history: Optional[List[Dict[str, str]]] = None)
         logger.error(f"Azure OpenAI Connection Error: {e}")
         return _generate_fallback_answer(query, error_msg=str(e))
 
-def audit_document_with_ai(document_text: str, doc_type: str = "privacy_policy") -> Dict[str, Any]:
-    """Audits arbitrary draft document text using Azure OpenAI and returns structured compliance fixes."""
-    audit_system_prompt = f"""You are the Tara PrivacyOS Statutory Legal Audit Engine.
-Analyze the following user-supplied {doc_type} text against UK GDPR (ICO rules) and India DPDP Act 2023.
+def audit_document_with_ai(
+    document_text: str,
+    doc_type: str = "privacy_policy",
+    prechecked_gaps: Optional[List[Dict[str, Any]]] = None
+) -> Dict[str, Any]:
+    """Audits arbitrary draft document text using Azure OpenAI against UK GDPR + India DPDP Act 2023."""
+    gaps_note = ""
+    if prechecked_gaps:
+        gap_summary = "\n".join(
+            f"- [{g.get('severity', 'warning').upper()}] {g.get('title')} ({g.get('law')}): {g.get('description')}"
+            for g in prechecked_gaps
+        )
+        gaps_note = (
+            "\n\nPRE-VERIFIED STATUTORY GAPS DETECTED IN THIS DOCUMENT (MUST BE ADDRESSED & REMEDIATED):\n"
+            f"{gap_summary}\n"
+            "Tailor every explanation and remediated clause specifically to the organization, domain, and email addresses present in the submitted draft."
+        )
+    elif prechecked_gaps is not None:
+        gaps_note = (
+            "\n\nPRE-VERIFICATION STATUS: ALL 7 CORE STATUTORY PILLARS (Art 6/9 Consent, Fixed Retention Timetables, "
+            "DPDP Sec 13 Grievance Officer + DPBI Escalation, Equal-Ease Withdrawal + Prior Lawfulness, UK IDTA Transfers, "
+            "DPDP Sec 11/14 Rights, and AI Safeguards where applicable) ARE EXPLICITLY SATISFIED IN THIS TEXT.\n"
+            "Do NOT fabricate artificial warnings or claim something is missing when it is already written above. "
+            "Only flag an issue if there is a clear, unlisted statutory violation (e.g., selling personal data or unconsented children's tracking); otherwise return score: 100 and issues: []."
+        )
 
-Return ONLY a valid JSON object matching this exact schema:
+    audit_system_prompt = f"""You are the Tara PrivacyOS Senior Statutory Legal Audit Engine.
+Audit the submitted {doc_type} against UK GDPR (ICO rules, DPA 2018) and India's Digital Personal Data Protection Act, 2023 (DPDP Act 2023).
+
+### CORE RULES:
+1. NEVER hallucinate missing clauses when the full document already contains them (read the entire submitted text from start to finish).
+2. NEVER flag Special Category (Article 9) violations unless the document actually describes collecting/processing health, medical, biometric, spiritual/religious beliefs, or sensitive consultation data without explicit opt-in consent.
+3. NEVER flag AI/LLM governance violations unless the document actually describes using AI/LLM systems without Non-Training & Human Oversight guarantees.
+4. CONCRETE PUBLICATION-READY REMEDIATIONS:
+   - Whenever an issue IS detected, "fixed_text" MUST be complete, enforceable, present-tense legal prose ready to publish (specifying concrete days/years such as 30 days / 6 statutory years UK HMRC / 7 years GST, real email addresses matching the company domain or privacy@organization.com, and exact statutory mechanisms).
+   - FORBIDDEN: Never output vague future-tense promises like "We will clarify...", "We will provide...", or "We will obtain consent...".
+5. CLEAN COHESIVE REMEDIATED DOCUMENT:
+   - Output "clean_remediated_document" as one unified, standalone Markdown/plain-text policy preserving valid existing clauses while seamlessly replacing vague/unlawful wording (e.g., remove "for as long as required" / "as long as necessary" / open-ended "kept while your account is active" without post-deletion period) and integrating every missing statutory clause (Article 9(2)(a) unbundled explicit consent if sensitive data applies, equal-ease Art 7(3)/Sec 6(4) withdrawal with prior-lawfulness notice, UK ICO IDTA + TRA, DPDP Sec 7 distinction, DPDP Sec 11/12/14 rights, and DPDP Sec 13 Grievance Officer + 30-day SLA + DPBI escalation) directly into the document!
+   - If issues is empty, set "clean_remediated_document" cleanly equal to the input document.
+
+Return ONLY valid JSON matching this schema:
 {{
   "stats": {{
     "score": <integer 0-100>,
     "critical": <integer count>,
     "warnings": <integer count>,
-    "fixes": <integer count>
+    "fixes": <integer count matching length of issues>
   }},
   "issues": [
     {{
       "severity": "critical" | "warning",
       "title": "<Concise issue title>",
-      "law": "<Statutory citation, e.g. UK GDPR Article 6, Article 9, or India DPDP Act 2023 Section 6/8/12/13>",
-      "description": "<Detailed explanation of the compliance flaw>",
-      "fixed_text": "<Exact statutory remediation applied>"
+      "law": "<Exact Statutory citation, e.g. UK GDPR Article 9(2)(a), Article 5(1)(e), India DPDP Act 2023 Section 13>",
+      "description": "<Clear explanation grounded in the submitted text>",
+      "fixed_text": "<Complete, concrete, present-tense legal clause ready to publish>"
     }}
   ],
-  "fixed_document_html": "<Complete, professional HTML markup of the rewritten compliant document with <div class='clause-added'><span class='clause-label'>ADDED COMPLIANT CLAUSE:</span>...</div> highlighting where statutory clauses were injected>"
+  "clean_remediated_document": "<Complete cohesive compliant legal document>"
 }}
 """
 
@@ -135,26 +170,44 @@ Return ONLY a valid JSON object matching this exact schema:
     payload = {
         "messages": [
             {"role": "system", "content": audit_system_prompt},
-            {"role": "user", "content": f"AUDIT THIS DRAFT DOCUMENT ({doc_type}):\n\n{document_text[:6000]}"}
+            {"role": "user", "content": f"AUDIT THIS DRAFT DOCUMENT ({doc_type}):\n\n{document_text[:20000]}{gaps_note}"}
         ],
         "response_format": {"type": "json_object"},
-        "temperature": 0.2,
-        "max_tokens": 2500
+        "temperature": 0.1,
+        "max_tokens": 4000
     }
 
     try:
-        response = requests.post(AZURE_OPENAI_URL, headers=headers, json=payload, timeout=30)
+        response = requests.post(AZURE_OPENAI_URL, headers=headers, json=payload, timeout=35)
         if response.status_code == 200:
             res_json = response.json()
             content = res_json["choices"][0]["message"]["content"]
             parsed = json.loads(content)
-            for iss in parsed.get("issues", []):
+            issues = parsed.get("issues", [])
+            if not isinstance(issues, list):
+                issues = []
+            for iss in issues:
                 if "fixed_text" not in iss and "fix" in iss:
                     iss["fixed_text"] = iss["fix"]
                 if "fix" not in iss and "fixed_text" in iss:
                     iss["fix"] = iss["fixed_text"]
+
+            crit_count = sum(1 for i in issues if str(i.get("severity", "")).lower() == "critical")
+            warn_count = sum(1 for i in issues if str(i.get("severity", "")).lower() != "critical")
+            raw_score = parsed.get("stats", {}).get("score", 100)
+            final_score = 100 if len(issues) == 0 else min(98, max(20, int(raw_score)))
+
+            parsed["issues"] = issues
+            parsed["stats"] = {
+                "score": final_score,
+                "critical": crit_count,
+                "warnings": warn_count,
+                "fixes": len(issues)
+            }
+            if not parsed.get("clean_remediated_document"):
+                parsed["clean_remediated_document"] = document_text
             parsed["success"] = True
-            parsed["engine"] = "Tara PrivacyOS Legal Engine v2.4"
+            parsed["engine"] = "Tara PrivacyOS Legal Engine v2.5"
             return parsed
         else:
             logger.error(f"Azure Audit HTTP {response.status_code}: {response.text}")

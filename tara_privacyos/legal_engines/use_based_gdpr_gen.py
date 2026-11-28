@@ -6,6 +6,7 @@ DPIA assessments, and Developer Remediation Blueprints based on actual data
 extracted from a GitHub repository and its inferred business use case.
 """
 
+import re
 import json
 from datetime import datetime
 from typing import Dict, List, Any, Optional
@@ -42,8 +43,8 @@ class UseBasedGDPRGenerator:
         privacy_policy_md = self._build_privacy_policy(c_name, repo_meta, use_case, pii, routes, subprocs)
         ropa_records = self._build_ropa_table(c_name, use_case, pii, routes, subprocs)
         dpia_document = self._build_dpia(c_name, use_case, pii, subprocs)
-        dev_blueprint = self._build_dev_blueprint(routes, pii, subprocs)
-        risk_score, health_grade, critical_alerts = self._calculate_risk_profile(pii, routes, subprocs)
+        dev_blueprint = self._build_dev_blueprint(routes, pii, subprocs, use_case)
+        risk_score, health_grade, critical_alerts = self._calculate_risk_profile(pii, routes, subprocs, use_case)
 
         return {
             "summary": {
@@ -70,16 +71,23 @@ class UseBasedGDPRGenerator:
         routes: List[Dict[str, Any]],
         subprocs: Dict[str, Any]
     ) -> str:
-        """Constructs a comprehensive, publication-ready Privacy Policy Markdown."""
+        """Constructs a comprehensive, factually accurate, statutory-compliant Privacy Policy Markdown."""
         today = datetime.now().strftime("%B %d, %Y")
         domain = use_case.get("primary_domain", "Digital Services")
-        data_subjects = ", ".join(use_case.get("data_subjects", ["Platform Users"]))
+        data_subjects = ", ".join(use_case.get("data_subjects", ["Platform Users & Application Operators"]))
+        caps = use_case.get("detected_capabilities", {})
+        has_auth = caps.get("has_auth", bool(pii.get("detailed_findings")))
+        has_payments = caps.get("has_payments", False) or any("payment" in r.get("endpoint", "").lower() or "billing" in r.get("endpoint", "").lower() for r in routes)
+        has_uploads = caps.get("has_file_uploads", False)
+        has_ai = caps.get("has_ai_processing", False) or any("ai" in s.get("category", "").lower() or "llm" in s.get("category", "").lower() for s in subprocs.get("subprocessor_register", []))
+        has_sessions = caps.get("has_sessions", True)
 
         has_art9 = pii.get("special_category_fields_detected", 0) > 0
         art9_models = pii.get("high_risk_art9_models", [])
         subproc_list = subprocs.get("subprocessor_register", [])
+        c_slug = re.sub(r'[^a-z0-9]', '', c_name.lower()) or "organization"
 
-        # Gather detected fields
+        # Gather detected model fields
         fields_by_cat = {}
         for finding in pii.get("detailed_findings", []):
             m_name = finding.get("model_name", "Model")
@@ -92,7 +100,7 @@ class UseBasedGDPRGenerator:
         md = f"""# STATUTORY PRIVACY NOTICE & DATA PROTECTION STATEMENT
 **Organization:** {c_name}  
 **Application / Service:** {repo_meta.get('name', 'Cloud Platform')} ({domain})  
-**Applicable Legal Frameworks:** UK General Data Protection Regulation (UK GDPR), Data Protection Act 2018 (ICO), & India Digital Personal Data Protection Act 2023 (DPDPA 2023)  
+**Applicable Legal Frameworks:** UK General Data Protection Regulation (UK GDPR), Data Protection Act 2018 (ICO), & India Digital Personal Data Protection Act 2023 (DPDP Act 2023)  
 **Effective Date:** {today}  
 **Status:** Statutory Audit & Implementation Ready  
 
@@ -101,16 +109,16 @@ class UseBasedGDPRGenerator:
 ## 1. Introduction & Scope
 This Statutory Privacy Notice governs the processing of personal data by **{c_name}** ("we", "us", or "our") in connection with our software applications, APIs, and digital platform hosted at `{repo_meta.get('source_url', 'our repository')}`.
 
-As an organization committed to privacy by design and default, we process personal data strictly in accordance with:
+As a Data Controller (UK GDPR Article 4(7)) and Data Fiduciary (India DPDP Act Section 2(i)), we process personal data strictly in accordance with:
 1. **UK GDPR & Data Protection Act 2018** enforced by the Information Commissioner's Office (ICO).
-2. **India Digital Personal Data Protection Act, 2023 (DPDPA 2023)** enforced by the Data Protection Board of India (DPBI).
+2. **India Digital Personal Data Protection Act, 2023 (DPDP Act 2023)** enforced by the Data Protection Board of India (DPBI).
 
-This notice applies to all: {data_subjects}.
+This notice applies to: {data_subjects}.
 
 ---
 
-## 2. Categories of Personal Data Processed (Use-Based Breakdown)
-Based on our software architecture and database models, we collect and process the following categories of data:
+## 2. Categories of Personal Data Processed (Codebase-Verified Breakdown)
+Based on our automated inspection of the application codebase, schemas, and active endpoints, processing is strictly scoped to the following data categories:
 
 """
         for cat, flist in fields_by_cat.items():
@@ -118,98 +126,134 @@ Based on our software architecture and database models, we collect and process t
             md += f"- **Specific Fields Extracted from Code:** {', '.join(flist)}\n\n"
 
         if not fields_by_cat:
-            md += "- **Direct Identifiers:** Full Name, Email Address, Contact Phone Number, Billing Details.\n"
-            md += "- **Technical Telemetry:** IP Address, Session Access Logs, Browser User Agent Strings.\n\n"
+            if has_uploads:
+                ftypes = ", ".join(caps.get("uploaded_file_types") or ["PDF", "DOCX"])
+                ufields = ", ".join(caps.get("upload_field_names") or ["document upload input"])
+                md += f"- **Uploaded Operational Documents ({ftypes}):** Files submitted via the application (`{ufields}`), which may incidentally contain personal names, signatures, officer identifiers, or contact details embedded within uploaded documents.\n"
+            if has_ai:
+                ai_names = ", ".join(caps.get("detected_ai_providers") or [s.get("name") for s in subproc_list if "ai" in s.get("category", "").lower() or "llm" in s.get("category", "").lower()] or ["Enterprise AI API"])
+                md += f"- **AI Processing & Prompt Inputs:** Extracted document text and structured operational queries dispatched to {ai_names}.\n"
+            if has_sessions:
+                md += "- **Session & Technical HTTP Telemetry:** Strictly necessary session cookies, ephemeral request logs, IP addresses, and browser user agent headers.\n"
+            if not has_auth and not has_payments:
+                md += "\n> *Codebase Verification Note: Static inspection confirms this application does not collect customer account passwords, registration profiles, or payment card credentials.*\n"
+            md += "\n"
 
+        sec = 3
         if has_art9:
             md += f"""---
 
-## 3. SPECIAL CATEGORY DATA (UK GDPR Article 9 & DPDPA Enhanced Safeguards)
+## {sec}. SPECIAL CATEGORY DATA (UK GDPR Article 9 & DPDP Act Enhanced Safeguards)
 ⚠️ **MANDATORY LEGAL DISCLOSURE:**
 Our platform processes special categories of personal data in data models: `{', '.join(art9_models)}`.
 Under UK GDPR Article 9(1), processing of data concerning health, genetic/biometric data, or religious/philosophical beliefs is strictly prohibited unless an explicit exception under Article 9(2) applies.
 
-**Lawful Basis for Special Category Processing:**
-- **UK GDPR Article 9(2)(a):** The data subject has given **explicit, freely given, and unbundled consent** for the processing of sensitive personal data for consultation and wellness advisory purposes.
-- **DPA 2018 Schedule 1 / DPDPA Section 4 & 8:** Implementation of field-level encryption (AES-256) and complete confidentiality shielding between external practitioners and client records.
-- **Revocation Right:** You retain the statutory right to withdraw your explicit consent at any time without affecting the lawfulness of processing based on consent prior to withdrawal.
+**Lawful Basis & Withdrawal for Special Category Processing:**
+- **UK GDPR Article 9(2)(a):** Processing occurs strictly on the basis of **explicit, freely given, specific, and unbundled opt-in consent**.
+- **DPA 2018 Schedule 1 / DPDP Act Section 8(5):** Field-level AES-256 encryption at rest and strict role-based access isolation.
+- **Right to Withdraw Consent:** You may withdraw explicit consent at any time with the same ease with which it was granted, without affecting the lawfulness of prior processing.
 
 ---
 """
+            sec += 1
 
-        md += """## 4. Lawful Bases for Processing Matrix (UK GDPR Article 6 & DPDPA Section 4)
+        md += f"""## {sec}. Lawful Bases & Consent Framework (UK GDPR Article 6 & DPDP Act Sections 4–7)
 
-| Processing Purpose / Service Route | Personal Data Categories | Lawful Basis (UK GDPR) | Statutory Basis (India DPDPA) |
+Where processing relies on consent (including optional analytics, AI features where applicable, or India DPDP Act Section 6 processing), consent is **freely given, specific, informed, unconditional, and indicated via an affirmative unticked action** after presenting an itemized notice (DPDP Act Section 5). We do not use pre-ticked boxes or bundle unrelated consents. Unlike UK GDPR Article 6(1)(f), India's DPDP Act Section 7 provides only narrow exhaustive statutory legitimate uses rather than general commercial legitimate interests; accordingly, Indian Data Principals rely strictly on Section 6 consent or Section 8(5) statutory security duties.
+
+**Right to Withdraw Consent (UK GDPR Article 7(3) & India DPDP Act Section 6(4)):**  
+You have the right to withdraw your consent at any time with the same ease with which it was provided, by emailing our Privacy Office at `privacy@{c_slug}.com` or using in-app privacy controls. Withdrawal takes effect immediately for future processing; however, pursuant to statutory law, withdrawal does not affect the lawfulness of processing performed prior to withdrawal or data retention mandated under statutory obligations or legal claims.
+
+| Processing Purpose / Service Route | Personal Data Categories | Lawful Basis (UK GDPR) | Statutory Basis (India DPDP Act 2023) |
 | :--- | :--- | :--- | :--- |
-| **User Authentication & Account Management** | Name, Email, Password Hash, IP Address | Article 6(1)(b) (Performance of Contract) | Section 4 & 6 (Notice & Consent) |
-| **Core Application Service Delivery & Operations** | User inputs, operational telemetry, transactional logs | Article 6(1)(b) (Contractual Necessity) | Section 4 & 6 (Notice & Consent) |
 """
-        if "Real Estate" in domain or "Rental" in domain or "Hospitality" in domain:
-            md += """| **Property Listings & Rental Reservations** | Property location, photos, rent amounts, owner contact | Article 6(1)(b) (Contractual Necessity) | Section 4 & 6 (Notice & Consent) |
-| **Public Reviews & Verified Host Ratings** | Review comments, star ratings, submission timestamp | Article 6(1)(f) (Legitimate Interests) | Section 4 & 6 (Notice & Consent) |
-| **Interactive Geolocation & Property Mapping** | Map coordinates, property address, IP telemetry | Article 6(1)(f) (Legitimate Interests) | Section 4 & 6 (Notice & Consent) |
-"""
-        if any("payment" in r.get("endpoint", "").lower() or "billing" in r.get("endpoint", "").lower() for r in routes) or any(s.get("name") in ["Stripe Payments UK Ltd", "Razorpay Software Pvt Ltd"] for s in subproc_list):
-            md += "| **Payment Invoicing & Statutory Accounting** | Billing Address, Transaction Identifiers, Card Token | Article 6(1)(b) & Article 6(1)(c) (Legal Obligation) | Section 4 & RBI Payment Localisation |\n"
-        if any("openai" in s.get("name", "").lower() for s in subproc_list):
-            md += "| **Automated AI Intelligence & Analytics** | Application prompts, contextual telemetry | Article 6(1)(b) (Contract) / Consent Art 6(1)(a) | Section 6 (Specific Purpose Limitation) |\n"
-        md += """| **Security Auditing & Fraud Prevention** | IP address, timestamp, device telemetry | Article 6(1)(f) (Legitimate Interests) | Section 8(5) (Security Safeguards) |
+        if has_auth:
+            md += "| **User Authentication & Account Management** | Account credentials, Identifiers, Session Token | Article 6(1)(b) (Performance of Contract) | Section 4 & 6 (Itemized Notice & Consent) |\n"
+        md += "| **Core Application Service Delivery & Operations** | Operational inputs, extracted results, session telemetry | Article 6(1)(b) (Contractual Necessity) | Section 4 & 6 (Notice & Consent) |\n"
+        if has_uploads:
+            ftype_lbl = "/".join(caps.get("uploaded_file_types") or ["PDF", "DOCX"])
+            md += f"| **Uploaded Document Parsing & Ingestion** | Uploaded {ftype_lbl} documents & extracted text | Article 6(1)(b) (Contractual Necessity) | Section 6 (Specific Unconditional Consent) |\n"
+        if has_ai:
+            md += "| **Automated AI Document Extraction & Analysis** | Document excerpts & API prompts (Non-Training) | Article 6(1)(b) / Explicit Consent Art 6(1)(a) | Section 6 (Purpose Limitation & Notice) |\n"
+        if "Real Estate" in domain:
+            md += "| **Property Listings & Rental Reservations** | Listing details, address coordinates, host/tenant info | Article 6(1)(b) (Contractual Necessity) | Section 4 & 6 (Notice & Consent) |\n"
+        if has_payments:
+            md += "| **Payment Invoicing & Statutory Accounting** | Billing details, Transaction IDs, Invoices | Article 6(1)(b) & Art 6(1)(c) (Legal Obligation) | Section 4 & RBI Payment Localisation |\n"
+        md += "| **Security Auditing & Abuse Prevention** | IP address, HTTP timestamps, server error logs | Article 6(1)(f) (Legitimate Interests) | Section 8(5) (Reasonable Security Safeguards) |\n\n---\n\n"
+        sec += 1
+
+        if has_ai:
+            ai_providers_list = ", ".join(caps.get("detected_ai_providers") or [s.get("name") for s in subproc_list if "ai" in s.get("category", "").lower()] or ["Enterprise AI APIs"])
+            md += f"""## {sec}. Artificial Intelligence & Third-Party LLM Governance (UK GDPR Art 22 & Art 28 / ICO AI Guidance)
+To deliver automated document extraction and intelligent workflows, **{c_name}** integrates **{ai_providers_list}**. We enforce mandatory technical and contractual guardrails:
+1. **Zero Model Training & Commercial DPA Isolation:** Customer inputs, uploaded files, and prompts are processed strictly under commercial API terms prohibiting use for training, retraining, or improving public foundational AI models.
+2. **Ephemeral API Handling & Immediate File Purge:** Temporary files transmitted to AI APIs are automatically deleted upon extraction completion (e.g., automated post-processing file deletion hooks) and are not retained beyond technical response generation.
+3. **Human Oversight (UK GDPR Article 22):** Automated AI extractions serve solely as decision-support outputs reviewed by platform users and do not constitute sole automated decisions producing legal or similarly significant effects.
 
 ---
 
 """
-        md += """## 5. Third-Party Subprocessors & International Transfers (UK GDPR Chapter V & Article 28)
-To operate our application, we engage verified third-party cloud service providers acting as Data Processors under written Article 28 Data Processing Agreements (DPAs):
+            sec += 1
 
-| Subprocessor / Service | Purpose in Codebase | Processing Country | Cross-Border Transfer Mechanism |
-| :--- | :--- | :--- | :--- |
+        md += f"""## {sec}. Third-Party Subprocessors & International Transfers (UK GDPR Chapter V & Article 28)
 """
-        for sp in subproc_list:
-            md += f"| **{sp.get('name')}** | {sp.get('category')} | {sp.get('jurisdiction')} | {sp.get('transfer_mechanism_required')} |\n"
-
-        if not subproc_list:
-            md += "| **Amazon Web Services (AWS)** | Cloud Infrastructure & Database Hosting | UK / Ireland (eu-west-2) | UK IDTA / Standard Contractual Clauses |\n"
-            md += "| **Stripe Payments UK Ltd** | Payment Processing & Tokenization | United Kingdom / US | Stripe Global DPA & PCI-DSS Level 1 |\n"
+        if subproc_list:
+            md += "To operate our platform, we engage only the verified third-party service providers detected in our application stack under written Article 28 Data Processing Agreements (DPAs):\n\n"
+            md += "| Subprocessor / Service | Purpose in Codebase | Processing Country | Cross-Border Transfer Mechanism |\n"
+            md += "| :--- | :--- | :--- | :--- |\n"
+            for sp in subproc_list:
+                md += f"| **{sp.get('name')}** | {sp.get('category')} | {sp.get('jurisdiction')} | {sp.get('transfer_mechanism_required')} |\n"
+        else:
+            md += "Codebase dependency inspection indicates no external third-party commercial SaaS, payment, or AI SDK subprocessors are integrated; application data is processed strictly within the primary host runtime environment.\n"
 
         md += f"""
 ### International Data Transfer Governance:
-Where data is transferred from the UK or EEA to teams or servers located in third countries (e.g., India or the United States), **{c_name}** ensures statutory compliance through:
-1. **UK International Data Transfer Agreement (IDTA)** or the UK Addendum to the EU Standard Contractual Clauses (SCCs).
-2. **Transfer Risk Assessments (TRA)** to ensure local legislation does not undermine GDPR equivalency.
-3. For US cloud subprocessors, verifying certification under the UK-US Data Bridge / EU-US Data Privacy Framework.
+Where personal data is transferred outside the UK/EEA or accessed across borders (e.g., United States AI clusters or India engineering operations), **{c_name}** enforces statutory transfer safeguards pursuant to **UK GDPR Articles 44–46** and **Data Protection Act 2018 Section 119A**:
+1. Execution of the **UK ICO International Data Transfer Agreement (IDTA)** or the UK Addendum to EU Standard Contractual Clauses (SCCs).
+2. Documented **Transfer Risk Assessments (TRA)** and encryption in transit (TLS 1.3) and at rest (AES-256).
+3. Under **India DPDP Act Section 16**, personal data transfers adhere to all Government of India statutory notifications and restrictions.
 
 ---
 
-## 6. Data Retention & Erasure Schedule
-In compliance with the Principle of Storage Limitation (UK GDPR Article 5(1)(e)) and DPDPA 2023 Section 8(7), data is retained only for as long as necessary:
+## {sec + 1}. Data Retention & Mandatory Erasure Schedule (UK GDPR Art 5(1)(e) & DPDP Act Sec 8(7))
+In strict compliance with the Storage Limitation Principle (**UK GDPR Article 5(1)(e)**) and **India DPDP Act Section 8(7)**, **{c_name}** does not retain personal data indefinitely. Every category is governed by a fixed maximum retention duration and automated deletion criterion:
 
-| Data Type / Model | Retention Period | Post-Retention Action |
+| Data Category | Fixed Retention Period | Post-Retention Action |
 | :--- | :--- | :--- |
-| **Account Profile & Identifiers** | Duration of active account + 30 days grace | Cryptographic purge from production DB |
-| **Operational Application Data & Session Logs** | 30 to 90 days post-session fulfillment | Irreversible anonymisation / deletion |
-| **Payment Transactions & Invoices** | 6 Statutory Years (UK HMRC & Financial Laws) | Archived in restricted financial ledger |
-| **Server Access Logs & IP Telemetry** | Rolling 14 to 30 days | Automated log rotation & overwriting |
+"""
+        if has_uploads:
+            md += "| **Uploaded Documents & Extracted Files** | Deleted immediately upon session extraction or within **24 hours** maximum | Permanent unlink/deletion from local upload storage & AI vendor API (`delete_file`) |\n"
+        if has_auth:
+            md += "| **Registered Account Profiles & Identifiers** | Active account lifetime + **30 calendar days** post-closure | Cryptographic purge across primary database tables |\n"
+        if has_payments:
+            md += "| **Financial Invoices & Billing Records** | **6 statutory years** (UK HMRC) / **7 years** (Indian GST & Tax Law) | Archived in restricted read-only statutory ledger |\n"
+        md += f"""| **HTTP Access Logs, Session Cookies & IP Telemetry** | Rolling **14 to 30 calendar days** maximum | Automated log rotation, overwriting, or irreversible anonymization |
+
+Once the specified purpose is no longer served or upon valid consent withdrawal (subject only to mandatory statutory tax/legal claim retention), data is permanently erased or irreversibly anonymized within 30 days.
 
 ---
 
-## 7. Your Statutory Rights (DSAR Articles 15–22 & DPDPA Section 12)
-You possess inviolable rights regarding your personal data:
-- **Right of Access (Article 15):** Request a copy of all personal data we hold concerning you free of charge.
-- **Right to Erasure / Right to be Forgotten (Article 17 & DPDPA Sec 12(3)):** Request complete deletion of your account and records via our automated erasure endpoint or support ticket.
-- **Right to Data Portability (Article 20):** Receive your data in a structured, commonly used, and machine-readable format (JSON/CSV).
-- **Right to Rectification (Article 16):** Update inaccurate or incomplete demographic or contact records.
-- **Right to Withdraw Consent (Article 7(3)):** Revoke consent at any moment for optional services or Article 9 data.
+## {sec + 2}. Your Statutory Rights (UK GDPR Articles 15–22 & India DPDP Act Sections 11–14)
+You hold comprehensive statutory rights regarding your personal data under both UK GDPR and India's DPDP Act 2023:
+- **Right to Access Information (UK GDPR Article 15 & India DPDP Act Section 11):** Obtain confirmation of processing, a summary of personal data held, identities of all Data Processors/Fiduciaries shared with, and a copy free of charge.
+- **Right to Rectification, Completion & Updating (UK GDPR Article 16 & India DPDP Act Section 12(1)):** Correct inaccurate or incomplete personal data.
+- **Right to Erasure / Be Forgotten (UK GDPR Article 17 & India DPDP Act Section 12(3)):** Request permanent erasure when data is no longer necessary or consent is withdrawn.
+- **Right to Data Portability & Restriction (UK GDPR Articles 18 & 20):** Receive structured machine-readable exports (JSON/CSV) or restrict processing.
+- **Right to Object & Automated Decision Safeguards (UK GDPR Articles 21 & 22):** Absolute right to object to direct marketing profiling and request human review of automated outputs.
+- **Right to Nominate (India DPDP Act Section 14):** Nominate an individual to exercise your statutory rights in the event of death or incapacity.
 
-**How to Exercise Your Rights:**
-- Submit an automated DSAR request via email to `privacy@{c_name.lower().replace(' ', '')}.com`
-- Statutory Response Time: **Within 30 calendar days** (UK GDPR) / **Timely resolution** (DPDPA).
+**How to Exercise Any Right:**  
+Submit your request via email to **`privacy@{c_slug}.com`** (Subject: *Statutory Data Rights Request*). Verification occurs promptly and all requests are fulfilled within **30 calendar days** (UK GDPR statutory deadline).
 
 ---
 
-## 8. Supervisory Authorities & Grievance Redressal
-If you believe our data processing violates statutory standards:
-- **United Kingdom:** Information Commissioner's Office (ICO) — [https://ico.org.uk](https://ico.org.uk) | Helpline: 0303 123 1113
-- **Republic of India:** Data Protection Board of India (DPBI) & Internal Grievance Officer: `grievance@{c_name.lower().replace(' ', '')}.com`
+## {sec + 3}. Grievance Redressal Officer & Supervisory Authorities (DPDP Act Section 13 & UK ICO)
+- **India Designated Grievance Redressal Officer (DPDP Act 2023 Section 13):**  
+  **Title:** Data Protection & Grievance Officer — {c_name}  
+  **Email:** `grievance@{c_slug}.com` | **Resolution SLA:** Acknowledged within **24 hours** and resolved within **30 statutory days**.  
+  *Under Section 13(3) of the DPDP Act 2023, Data Principals may escalate unresolved grievances to the **Data Protection Board of India (DPBI)** after exhausting this internal redressal mechanism.*
+- **United Kingdom Supervisory Authority (UK GDPR Article 77):**  
+  **Information Commissioner's Office (ICO)** — [https://ico.org.uk](https://ico.org.uk) | Helpline: `0303 123 1113`
 """
         return md
 
@@ -221,54 +265,77 @@ If you believe our data processing violates statutory standards:
         routes: List[Dict[str, Any]],
         subprocs: Dict[str, Any]
     ) -> List[Dict[str, Any]]:
-        """Constructs statutory Article 30 Record of Processing Activities ledger."""
+        """Constructs dynamic statutory Article 30 Record of Processing Activities ledger strictly matching detected app architecture."""
         has_art9 = pii.get("special_category_fields_detected", 0) > 0
-        records = [
-            {
-                "activity_id": "ROPA-001",
+        caps = use_case.get("detected_capabilities", {})
+        has_auth = caps.get("has_auth", bool(pii.get("detailed_findings")))
+        has_payments = caps.get("has_payments", False)
+        has_uploads = caps.get("has_file_uploads", False)
+        has_ai = caps.get("has_ai_processing", False)
+        subproc_names = ", ".join(s.get("name") for s in subprocs.get("subprocessor_register", [])) or "Primary Host Runtime"
+
+        records = []
+        idx = 1
+
+        if has_auth:
+            records.append({
+                "activity_id": f"ROPA-00{idx}",
                 "purpose": "User Identity Authentication & Account Onboarding",
                 "data_subjects": "Registered Application Users & Subscribers",
-                "categories_of_data": "Full Name, Email Address, Password Hash, IP Telemetry",
-                "lawful_basis": "UK GDPR Article 6(1)(b) (Performance of Contract)",
-                "recipients_processors": "AWS Cloud Infrastructure (Hosting), Twilio (SMS MFA)",
+                "categories_of_data": "Account Identifiers, Email Address, Password Hash, IP Telemetry",
+                "lawful_basis": "UK GDPR Article 6(1)(b) (Performance of Contract) & DPDP Act Sec 6",
+                "recipients_processors": subproc_names,
                 "transfer_safeguards": "UK IDTA / Standard Contractual Clauses",
                 "retention_period": "Account lifetime + 30-day post-closure deletion grace period",
-                "security_measures": "TLS 1.3 in transit, Argon2 password hashing, RBAC isolation"
-            },
-            {
-                "activity_id": "ROPA-002",
-                "purpose": f"{use_case.get('primary_domain', 'Consultation')} Core Service Fulfillment",
-                "data_subjects": ", ".join(use_case.get('data_subjects', ['Registered Application Users'])),
-                "categories_of_data": "Application data, transactional inputs, operational metadata" + (", Special Category Data" if has_art9 else ""),
-                "lawful_basis": "UK GDPR Art 6(1)(b) (Contract)" + (" & Art 9(2)(a) (Explicit Consent)" if has_art9 else ""),
-                "recipients_processors": "Authorized Cloud Infrastructure, Application Databases",
-                "transfer_safeguards": "Cross-Border UK-India IDTA / Standard Contractual Clauses",
-                "retention_period": "30 to 90 days after service fulfillment, then purged",
-                "security_measures": "Field-Level AES-256 encryption, Practitioner phone/email masking"
-            },
-            {
-                "activity_id": "ROPA-003",
-                "purpose": "Payment Invoicing, Tokenization & Statutory Tax Accounting",
+                "security_measures": "TLS 1.3 in transit, salted hashing (Argon2/Bcrypt), RBAC isolation"
+            })
+            idx += 1
+
+        records.append({
+            "activity_id": f"ROPA-00{idx}",
+            "purpose": f"{use_case.get('primary_domain', 'Application')} Core Service Fulfillment",
+            "data_subjects": ", ".join(use_case.get("data_subjects", ["Platform Users"])),
+            "categories_of_data": (
+                f"Uploaded documents ({'/'.join(caps.get('uploaded_file_types') or ['PDF/DOCX'])}) & session cookies"
+                if has_uploads and not pii.get("detailed_findings")
+                else "Application records, user inputs, operational metadata" + (", Special Category Data" if has_art9 else "")
+            ),
+            "lawful_basis": "UK GDPR Art 6(1)(b) (Contract)" + (" & Art 9(2)(a) (Explicit Consent)" if has_art9 else "") + " / DPDP Sec 6",
+            "recipients_processors": subproc_names,
+            "transfer_safeguards": "UK IDTA / Standard Contractual Clauses (Chapter V)",
+            "retention_period": "24 hours for temporary upload buffers; 30 days max for operational HTTP logs",
+            "security_measures": "TLS 1.3 transport encryption, secure filename sanitization, automated purge"
+        })
+        idx += 1
+
+        if has_ai:
+            ai_vendors = ", ".join(caps.get("detected_ai_providers") or [s.get("name") for s in subprocs.get("subprocessor_register", []) if "ai" in s.get("category", "").lower()] or ["External LLM API"])
+            records.append({
+                "activity_id": f"ROPA-00{idx}",
+                "purpose": "AI-Assisted Document Extraction & Structured Synthesis",
+                "data_subjects": ", ".join(use_case.get("data_subjects", ["Platform Users"])),
+                "categories_of_data": "Document text payloads, file uploads sent to AI inference endpoint",
+                "lawful_basis": "UK GDPR Article 6(1)(b) (Contract) & DPDP Act Sec 6 (Purpose Limitation)",
+                "recipients_processors": ai_vendors,
+                "transfer_safeguards": "Commercial Data Processing Addendum + UK IDTA / SCCs + Zero-Training Controls",
+                "retention_period": "Ephemeral processing; immediate file deletion hook post-inference",
+                "security_measures": "TLS 1.3 API transport, paid commercial non-training API tier, human review oversight"
+            })
+            idx += 1
+
+        if has_payments:
+            records.append({
+                "activity_id": f"ROPA-00{idx}",
+                "purpose": "Payment Invoicing & Statutory Tax Accounting",
                 "data_subjects": "Paying Customers & B2B Clients",
-                "categories_of_data": "Customer ID, Transaction Amount, Card Token, Billing Postal Code",
+                "categories_of_data": "Billing Details, Transaction Token, Invoice Amounts",
                 "lawful_basis": "UK GDPR Article 6(1)(b) & Article 6(1)(c) (Legal Obligation)",
-                "recipients_processors": "Stripe Payments UK Ltd / Banking Gateways",
-                "transfer_safeguards": "Stripe Global Data Processing Agreement",
+                "recipients_processors": "Payment Gateway Processors",
+                "transfer_safeguards": "Processor Global DPA & RBI Payment Localisation",
                 "retention_period": "6 Statutory Years (UK HMRC & Financial Compliance)",
                 "security_measures": "PCI-DSS Level 1 Tokenization (Zero raw card numbers stored)"
-            },
-            {
-                "activity_id": "ROPA-004",
-                "purpose": "Automated AI Query Analysis & LLM Summarization",
-                "data_subjects": "Application Users utilizing AI features",
-                "categories_of_data": "De-identified question prompts, transcript excerpts",
-                "lawful_basis": "UK GDPR Article 6(1)(b) & Explicit Consent Art 9(2)(a)",
-                "recipients_processors": "Azure OpenAI / OpenAI API (Enterprise Zero Data Retention)",
-                "transfer_safeguards": "EU/UK Standard Contractual Clauses + Commercial ZDR Agreement",
-                "retention_period": "Zero retention on processor servers; ephemeral cache during session",
-                "security_measures": "PII scrubbing before API dispatch, TLS 1.3 encrypted transport"
-            }
-        ]
+            })
+
         return records
 
     def _build_dpia(
@@ -278,53 +345,80 @@ If you believe our data processing violates statutory standards:
         pii: Dict[str, Any],
         subprocs: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """Generates statutory Data Protection Impact Assessment (UK GDPR Article 35)."""
+        """Generates statutory Data Protection Impact Assessment (UK GDPR Article 35) tailored to actual detected risks."""
         has_art9 = pii.get("special_category_fields_detected", 0) > 0
         art9_count = pii.get("special_category_fields_detected", 0)
+        caps = use_case.get("detected_capabilities", {})
+        has_auth = caps.get("has_auth", bool(pii.get("detailed_findings")))
+        has_uploads = caps.get("has_file_uploads", False)
+        has_ai = caps.get("has_ai_processing", False)
+        ai_vendors = ", ".join(caps.get("detected_ai_providers") or [s.get("name") for s in subprocs.get("subprocessor_register", []) if "ai" in s.get("category", "").lower()] or ["Enterprise AI APIs"])
 
         necessity_assessment = (
-            f"The processing of personal data within {c_name}'s {use_case.get('primary_domain')} application "
-            "is necessary to deliver core digital services requested by data subjects. Data minimisation principles "
-            "(Article 5(1)(c)) are maintained by restricting field inputs to strictly functional attributes."
+            f"The processing of data within {c_name}'s {use_case.get('primary_domain')} application "
+            "is strictly necessary to deliver core operational functionality requested by users. Data minimisation principles "
+            "(UK GDPR Article 5(1)(c)) are enforced by scoping inputs strictly to functional parameters."
         )
 
-        risks = [
-            {
-                "risk_title": "Unauthorized Cross-Border Administrative Data Exfiltration",
-                "likelihood": "Medium",
-                "severity": "High",
-                "mitigation": "Enforce strict Role-Based Access Control (RBAC), API tokenization, and end-to-end audit logging across all remote access sessions."
-            },
-            {
-                "risk_title": "Subprocessor LLM Training on Confidential Client Prompts",
-                "likelihood": "Low",
-                "severity": "Critical",
-                "mitigation": "Execute Azure OpenAI / OpenAI Enterprise Zero-Data Retention (ZDR) Addendum confirming inputs are never utilized for model fine-tuning."
-            },
-            {
-                "risk_title": "Delayed Execution of Statutory Erasure Requests (DSAR Art 17)",
-                "likelihood": "Medium",
-                "severity": "High",
-                "mitigation": "Expose automated self-service account deletion endpoint (DELETE /api/v1/user/account) with automated cascading DB scrub."
-            }
-        ]
-
+        risks = []
         if has_art9:
-            risks.insert(0, {
+            risks.append({
                 "risk_title": "Processing Special Category Data (Art 9) Without Unbundled Explicit Consent",
                 "likelihood": "High",
                 "severity": "Critical",
-                "mitigation": "Implement separate, unbundled explicit consent checkbox prior to session submission with cryptographic audit timestamp logging."
+                "mitigation": "Implement separate, unbundled explicit consent checkbox prior to data submission with cryptographic audit timestamp logging."
+            })
+
+        if has_ai:
+            risks.append({
+                "risk_title": f"Third-Party AI / LLM Retention or Model Training Risk ({ai_vendors})",
+                "likelihood": "Medium",
+                "severity": "Critical",
+                "mitigation": f"Ensure commercial API terms with {ai_vendors} prohibit prompt/upload training, execute Article 28 DPA + UK IDTA, and auto-purge uploaded files post-extraction."
+            })
+
+        if has_uploads:
+            risks.append({
+                "risk_title": "Unbounded Local Retention of Uploaded Documents on Server Storage",
+                "likelihood": "Medium",
+                "severity": "High",
+                "mitigation": "Automatically unlink/delete uploaded files from temporary upload storage immediately inside a finally block once processing completes."
+            })
+
+        if subprocs.get("us_transfers_detected"):
+            risks.append({
+                "risk_title": "International Cross-Border Transfers Without Approved Transfer Safeguards",
+                "likelihood": "Medium",
+                "severity": "High",
+                "mitigation": f"Execute UK ICO International Data Transfer Agreement (IDTA) / EU SCCs covering {', '.join(subprocs['us_transfers_detected'])}."
+            })
+
+        if has_auth:
+            risks.append({
+                "risk_title": "Delayed Execution of Statutory Erasure Requests (DSAR Art 17 & DPDP Sec 12)",
+                "likelihood": "Medium",
+                "severity": "High",
+                "mitigation": "Expose automated self-service account deletion endpoint (DELETE /api/v1/user/account) with cascading DB scrub."
+            })
+
+        if not risks:
+            risks.append({
+                "risk_title": "Unauthorized Access to Operational Telemetry or Server Logs",
+                "likelihood": "Low",
+                "severity": "Medium",
+                "mitigation": "Enforce TLS 1.3 transport encryption, strict RBAC, and automated 30-day HTTP log rotation."
             })
 
         return {
             "statutory_mandate": "UK GDPR Article 35 & ICO High-Risk Processing Guidelines",
-            "dpia_mandated": has_art9 or len(subprocs.get("subprocessor_register", [])) > 2,
+            "dpia_mandated": has_art9 or has_ai or len(subprocs.get("subprocessor_register", [])) > 1,
             "justification": (
-                "Statutory mandatory DPIA triggered due to processing of Article 9 special category data "
-                f"({art9_count} sensitive fields detected in codebase) and integration with external cloud AI processors."
-                if has_art9 else
-                "Recommended DPIA due to automated processing, international transfers, and cloud microservice architecture."
+                f"Statutory DPIA triggered due to Article 9 special category data ({art9_count} sensitive fields detected in codebase)."
+                if has_art9 else (
+                    f"Recommended DPIA due to automated third-party AI processing ({ai_vendors}) and international data transfers."
+                    if has_ai else
+                    "Baseline Article 35 proportionality screening completed for standard application operations."
+                )
             ),
             "necessity_assessment": necessity_assessment,
             "identified_risks_and_mitigations": risks,
@@ -335,99 +429,92 @@ If you believe our data processing violates statutory standards:
         self,
         routes: List[Dict[str, Any]],
         pii: Dict[str, Any],
-        subprocs: Dict[str, Any]
+        subprocs: Dict[str, Any],
+        use_case: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Provides developer-ready code patches and remediation checklists."""
+        """Provides developer-ready code patches and remediation checklists tailored strictly to detected architecture."""
+        use_case = use_case or {}
+        caps = use_case.get("detected_capabilities", {})
         has_art9 = pii.get("special_category_fields_detected", 0) > 0
+        has_auth = caps.get("has_auth", bool(pii.get("detailed_findings")))
+        has_uploads = caps.get("has_file_uploads", False)
+        has_ai = caps.get("has_ai_processing", False)
+        ai_vendors = ", ".join(caps.get("detected_ai_providers") or [s.get("name") for s in subprocs.get("subprocessor_register", []) if "ai" in s.get("category", "").lower()] or ["Enterprise AI APIs"])
 
-        code_patches = {
-            "fastapi_erasure_endpoint": '''# FILE: api_routes.py — Statutory UK GDPR Article 17 Right to Erasure
+        code_patches = {}
+        checklist = []
+
+        if has_uploads:
+            code_patches["ephemeral_upload_cleanup_patch"] = '''# FILE: app.py / upload_handler.py — UK GDPR Art 5(1)(e) Storage Limitation Enforcement
+import os
+from pathlib import Path
+
+def cleanup_uploaded_file(filepath: Path):
+    """Automatically purge temporary uploaded documents after extraction/processing completes."""
+    try:
+        if filepath and os.path.exists(filepath):
+            os.remove(filepath)
+    except Exception as cleanup_err:
+        print(f"Warning: failed temporary file purge for {filepath}: {cleanup_err}")
+'''
+            checklist.append({
+                "task_id": "DEV-01",
+                "priority": "HIGH",
+                "component": "Document Upload Handler (UPLOADS_DIR)",
+                "task": "Auto-Purge Temporary Uploaded Files Immediately After Processing",
+                "statute": "UK GDPR Article 5(1)(e) & India DPDP Act Section 8(7)",
+                "action": "Invoke os.remove(filepath) inside a finally block once document parsing completes so client files are not left indefinitely on disk."
+            })
+
+        if has_ai:
+            code_patches["ai_zero_retention_privacy_notice_hook"] = f'''# Statutory AI Processing Guardrails ({ai_vendors})
+# 1. Confirm paid-tier commercial API key / enterprise Data Processing Addendum (DPA) is active (Zero Model Training).
+# 2. Scrub direct PII (emails, phone numbers, IDs) before sending document excerpts to external AI prompts where feasible.
+# 3. Call vendor remote file cleanup (e.g., genai.delete_file()) in a finally block on every request.
+'''
+            checklist.append({
+                "task_id": f"DEV-0{len(checklist) + 1}",
+                "priority": "CRITICAL",
+                "component": f"AI Integration ({ai_vendors})",
+                "task": f"Enforce Commercial Non-Training DPA & Remote File Cleanup with {ai_vendors}",
+                "statute": "UK GDPR Article 28(3), Chapter V & ICO Generative AI Guidance",
+                "action": f"Verify commercial non-training API tier for {ai_vendors}, execute Google/Vendor DPA + IDTA, and ensure remote uploaded files are deleted immediately after inference."
+            })
+
+        if has_auth:
+            code_patches["fastapi_erasure_endpoint"] = '''# FILE: api_routes.py — Statutory UK GDPR Article 17 & DPDP Act Section 12(3) Right to Erasure
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy.orm import Session
 
 router = APIRouter(prefix="/api/v1/user", tags=["Privacy & DSAR"])
 
 @router.delete("/account", status_code=status.HTTP_200_OK)
-def delete_user_account(user_id: str, db: Session = Depends(get_db)):
-    """
-    Statutory DSAR Right to Erasure (UK GDPR Article 17 & DPDPA Section 12(3)).
-    Permanently erases user identity, obfuscates consultation history,
-    and dispatches asynchronous scrub webhook to third-party processors.
-    """
+def delete_user_account(user_id: str, db = Depends(get_db)):
+    """Permanently erases or anonymizes user personal identifiers across database models."""
     user = db.query(UserModel).filter(UserModel.id == user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User account not found")
-
-    # 1. Obfuscate PII fields
-    user.full_name = "ANONYMISED_USER"
     user.email = f"erased_{user.id}@gdpr-erased.local"
-    user.phone_number = None
     user.is_erased = True
-    user.erasure_timestamp = datetime.utcnow()
-
-    # 2. Purge consultation transcripts
-    db.query(KundliConsultationModel).filter(
-        KundliConsultationModel.user_id == user_id
-    ).delete(synchronize_session=False)
-
     db.commit()
-    return {"status": "SUCCESS", "message": "User personal data cryptographically scrubbed."}
-''',
-            "practitioner_masking_middleware": '''# FILE: serializers.py — Practitioner Data Minimisation (UK GDPR Art 5(1)(c))
-def serialize_client_for_practitioner(client_model) -> dict:
-    """
-    Data Minimisation & Poaching Protection:
-    Strips raw phone numbers and direct emails from practitioner views.
-    Communications must remain strictly in-app.
-    """
-    return {
-        "client_id": client_model.id,
-        "first_name": client_model.full_name.split()[0] if client_model.full_name else "Client",
-        "birth_details": {
-            "date": client_model.date_of_birth,
-            "place": client_model.birth_place
-        },
-        # Direct identifiers completely masked
-        "masked_email": f"***@***.{client_model.email.split('.')[-1]}" if client_model.email else None,
-        "masked_phone": f"+**-***-***{client_model.phone_number[-4:]}" if client_model.phone_number else None
-    }
+    return {"status": "SUCCESS", "message": "User personal data scrubbed."}
 '''
-        }
-
-        checklist = [
-            {
-                "task_id": "DEV-01",
+            checklist.append({
+                "task_id": f"DEV-0{len(checklist) + 1}",
                 "priority": "CRITICAL" if has_art9 else "HIGH",
-                "component": "API Routes / User Controller",
+                "component": "User Account API",
                 "task": "Implement DELETE /api/v1/user/account (Right to Erasure)",
-                "statute": "UK GDPR Article 17 & DPDPA Section 12(3)",
-                "action": "Add soft-delete and cryptographic purge logic for user models and transcripts."
-            },
-            {
-                "task_id": "DEV-02",
-                "priority": "CRITICAL" if has_art9 else "MEDIUM",
-                "component": "Booking & Registration UI",
-                "task": "Implement Explicit Consent (Article 9 Checkbox)",
-                "statute": "UK GDPR Article 9(2)(a)",
-                "action": "Checkbox must be unticked by default, separate from general terms, with timestamp logging."
-            },
-            {
-                "task_id": "DEV-03",
-                "priority": "HIGH",
-                "component": "Practitioner API Endpoints",
-                "task": "Mask Customer Phone & Email on Practitioner Responses",
-                "statute": "UK GDPR Article 5(1)(c) (Data Minimisation)",
-                "action": "Ensure phone numbers and raw email addresses are never returned to external practitioner clients."
-            },
-            {
-                "task_id": "DEV-04",
-                "priority": "HIGH",
-                "component": "Third-Party AI / LLM Integrations",
-                "task": "Configure Zero-Data Retention (ZDR) & Sanitize Egress Payloads",
-                "statute": "UK GDPR Article 28(3) & Chapter V",
-                "action": "Verify OpenAI API opt-out of model fine-tuning and sanitize direct identifiers before dispatch."
-            }
-        ]
+                "statute": "UK GDPR Article 17 & India DPDP Act Section 12(3)",
+                "action": "Implement cascading account anonymization/deletion endpoint."
+            })
+
+        checklist.append({
+            "task_id": f"DEV-0{len(checklist) + 1}",
+            "priority": "HIGH",
+            "component": "Frontend UI & Privacy Notice Link",
+            "task": "Add Unbundled Privacy Notice & Consent Disclosure at Point of Submission",
+            "statute": "UK GDPR Article 13 & India DPDP Act Section 5 & Section 6",
+            "action": "Link this Privacy Notice clearly near upload/submission forms and ensure any optional tracking/processing uses an unticked affirmative checkbox."
+        })
 
         return {
             "action_checklist": checklist,
@@ -438,9 +525,14 @@ def serialize_client_for_practitioner(client_model) -> dict:
         self,
         pii: Dict[str, Any],
         routes: List[Dict[str, Any]],
-        subprocs: Dict[str, Any]
+        subprocs: Dict[str, Any],
+        use_case: Optional[Dict[str, Any]] = None
     ) -> tuple:
-        """Computes compliance score, health grade, and top statutory red flags."""
+        """Computes honest compliance score, health grade, and statutory alerts based on real codebase findings."""
+        use_case = use_case or {}
+        caps = use_case.get("detected_capabilities", {})
+        has_auth = caps.get("has_auth", bool(pii.get("detailed_findings")))
+        has_uploads = caps.get("has_file_uploads", False)
         score = 100
         critical_alerts = []
 
@@ -450,24 +542,30 @@ def serialize_client_for_practitioner(client_model) -> dict:
                 f"UK GDPR Article 9 Special Category Data detected ({pii.get('special_category_fields_detected')} fields). Explicit consent required."
             )
 
-        if not any("account" in r.get("path", "") or "delete" in r.get("path", "") for r in routes):
+        if has_auth and not any("account" in r.get("path", "") or "delete" in r.get("path", "") for r in routes):
             score -= 15
             critical_alerts.append(
                 "Missing statutory Right to Erasure endpoint (DELETE /api/user/account) under Article 17."
             )
 
-        us_transfers = subprocs.get("us_transfers_detected", [])
-        if us_transfers:
+        if has_uploads:
             score -= 10
             critical_alerts.append(
-                f"International data transfers to US cloud providers ({', '.join(us_transfers)}). UK IDTA / SCCs mandatory."
+                "Local document upload pipeline detected: enforce automated deletion after processing (Storage Limitation Art 5(1)(e))."
             )
 
-        score = max(20, min(100, score))
+        us_transfers = subprocs.get("us_transfers_detected", [])
+        if us_transfers:
+            score -= 12
+            critical_alerts.append(
+                f"International data transfers to third-country providers ({', '.join(us_transfers)}). DPA & UK IDTA / SCCs mandatory."
+            )
+
+        score = max(25, min(100, score))
         if score >= 85:
             grade = "A (Statutory Compliant)"
         elif score >= 70:
-            grade = "B (Good — Minor Remediations Needed)"
+            grade = "B (Good — Minor Remediations Recommended)"
         elif score >= 50:
             grade = "C (Moderate Risk — Remediations Mandatory)"
         else:

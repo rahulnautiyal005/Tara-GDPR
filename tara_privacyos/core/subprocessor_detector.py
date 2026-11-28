@@ -33,6 +33,17 @@ class SubprocessorDetector:
             "risk_level": "CRITICAL",
             "recommendation": "Execute Anthropic Commercial DPA. Confirm data retention schedule."
         },
+        "google_gemini": {
+            "name": "Google LLC (Gemini / Generative AI API)",
+            "aliases": ["google-generativeai", "google.generativeai", "google_generativeai", "langchain-google-genai", "langchain_google_genai", "@google/generative-ai", "google-genai", "vertexai", "gemini"],
+            "category": "AI / Multimodal Document & LLM Processing API",
+            "jurisdiction": "United States / Global Cloud Processing",
+            "data_types_processed": ["Uploaded Documents (PDF/DOCX)", "User Prompts", "Extracted Structured Outputs"],
+            "transfer_mechanism_required": "Google Cloud Data Processing Addendum (CDPA) + UK IDTA / Standard Contractual Clauses",
+            "article_28_dpa_status": "Mandatory DPA Required (Use paid API tier with zero human review / model training opt-out)",
+            "risk_level": "CRITICAL",
+            "recommendation": "Upgrade from free-tier Gemini API (which may log prompts for product improvement) to paid Google Cloud Vertex AI / commercial Gemini API with Data Processing Addendum and automated file deletion."
+        },
         "cohere": {
             "name": "Cohere Inc.",
             "aliases": ["cohere", "cohere-ai"],

@@ -14,6 +14,7 @@ import shutil
 import tempfile
 import subprocess
 import urllib.request
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Dict, List, Any, Optional
@@ -302,16 +303,25 @@ class GitHubRepoExtractor:
         code_exts = (".py", ".ts", ".js", ".tsx", ".jsx", ".go", ".java", ".kt", ".cs", ".rs", ".php", ".rb")
         model_keywords = ["model", "schema", "entity", "entities", "types", "dto", "domain", "struct", "table", "db/"]
         route_keywords = ["route", "router", "endpoint", "controller", "api", "handler", "view", "service"]
+        entry_names = {
+            "app.py", "main.py", "server.py", "run.py", "index.py", "wsgi.py", "asgi.py",
+            "index.js", "app.js", "server.js", "index.ts", "app.ts", "server.ts", "main.go"
+        }
 
         schema_files = [
             p for p in blobs
             if p.endswith(schema_exts) or
             (any(k in p.lower() for k in model_keywords) and p.endswith(code_exts))
         ]
-        route_files = [
+        entry_files = [
             p for p in blobs
-            if any(k in p.lower() for k in route_keywords) and p.endswith(code_exts)
+            if os.path.basename(p).lower() in entry_names
         ]
+        other_route_files = [
+            p for p in blobs
+            if any(k in p.lower() for k in route_keywords) and p.endswith(code_exts) and p not in entry_files
+        ]
+        route_files = entry_files + other_route_files
         dep_files = [
             p for p in blobs
             if os.path.basename(p).lower() in [
@@ -334,9 +344,11 @@ class GitHubRepoExtractor:
         raw_routes = []
         imports_and_sdks = []
         readme_content = ""
+        code_signals_chunks = []
 
         def _fetch_single_file(fpath: str):
-            raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{default_branch}/{fpath}"
+            encoded_path = urllib.parse.quote(fpath, safe="/")
+            raw_url = f"https://raw.githubusercontent.com/{owner}/{repo}/{default_branch}/{encoded_path}"
             try:
                 r_req = urllib.request.Request(raw_url, headers=headers)
                 with urllib.request.urlopen(r_req, timeout=8) as rf:
@@ -354,6 +366,9 @@ class GitHubRepoExtractor:
             fname = os.path.basename(fpath)
             fname_lower = fname.lower()
             ext = os.path.splitext(fname)[1].lower()
+
+            if ext in code_exts or ext in schema_exts:
+                code_signals_chunks.append(content[:25000])
 
             if fname_lower.startswith("readme") and not readme_content:
                 readme_content = content[:8000]
@@ -413,7 +428,8 @@ class GitHubRepoExtractor:
             readme_text=readme_content,
             models=raw_models,
             routes=raw_routes,
-            subprocessors=subproc_summary.get("subprocessor_register", [])
+            subprocessors=subproc_summary.get("subprocessor_register", []),
+            code_text="\n".join(code_signals_chunks)
         )
 
         return {
@@ -446,6 +462,7 @@ class GitHubRepoExtractor:
         raw_models = []
         raw_routes = []
         imports_and_sdks = []
+        code_signals_chunks = []
         total_files = 0
         file_tree = []
 
@@ -472,6 +489,13 @@ class GitHubRepoExtractor:
                     try:
                         with open(fpath, "r", encoding="utf-8", errors="ignore") as rf:
                             readme_content = rf.read(8000)
+                    except Exception:
+                        pass
+
+                if ext in [".py", ".js", ".ts", ".jsx", ".tsx", ".go", ".java", ".cs", ".php"] and len(code_signals_chunks) < 15:
+                    try:
+                        with open(fpath, "r", encoding="utf-8", errors="ignore") as cf:
+                            code_signals_chunks.append(cf.read(25000))
                     except Exception:
                         pass
 
@@ -532,7 +556,8 @@ class GitHubRepoExtractor:
             readme_text=readme_content,
             models=raw_models,
             routes=raw_routes,
-            subprocessors=subproc_summary.get("subprocessor_register", [])
+            subprocessors=subproc_summary.get("subprocessor_register", []),
+            code_text="\n".join(code_signals_chunks)
         )
 
         return {
@@ -560,10 +585,12 @@ class GitHubRepoExtractor:
         readme_text: str,
         models: List[Dict[str, Any]],
         routes: List[Dict[str, Any]],
-        subprocessors: List[Dict[str, Any]]
+        subprocessors: List[Dict[str, Any]],
+        code_text: str = ""
     ) -> Dict[str, Any]:
-        """Analyzes combined text signals to identify business domain, data subjects, and processing purposes."""
+        """Analyzes combined text and actual code signals to identify business domain, data subjects, capabilities, and processing purposes."""
         repo_name_str = (repo_info.get("repo_name", "") + " " + repo_info.get("source_url", "")).lower()
+        code_lower = (code_text or "").lower()
         combined_text = (
             repo_name_str + " " +
             readme_text.lower() + " " +
@@ -575,6 +602,7 @@ class GitHubRepoExtractor:
             ) + " " +
             " ".join(r.get("endpoint", r.get("path", "")).lower() for r in routes)
         )
+        combined_full = combined_text + " " + code_lower
 
         domain_scores = {}
         for domain, kw_list in self.DOMAIN_KEYWORDS.items():
@@ -589,11 +617,54 @@ class GitHubRepoExtractor:
         if top_score == 0:
             top_domain = "B2C / B2B Web & Mobile Application"
 
+        # Detect genuine technical capabilities from actual code & models
+        has_auth = bool(
+            any("user" in m.get("model_name", "").lower() or "account" in m.get("model_name", "").lower() for m in models)
+            or re.search(r"\b(login|signup|register|password_hash|bcrypt|argon2|passport|oauth|clerk|nextauth|flask_login|jwt)\b", combined_full)
+        )
+        has_payments = bool(
+            any(re.search(r"\b(payment|billing|stripe|razorpay|checkout)\b", r.get("endpoint", "").lower() + " " + r.get("path", "").lower()) for r in routes)
+            or any(s.get("name", "").lower().startswith(("stripe", "razorpay", "paypal", "braintree")) for s in subprocessors)
+            or re.search(r"\b(stripe|razorpay|paypal|billing_address|card_token|wallet)\b", combined_full)
+        )
+        has_file_uploads = bool(
+            re.search(r"(request\.files|uploadfile|multer|formidable|upload_file|uploads_dir|allowed_extensions|pymupdf|pypdf2|python-docx|\bfitz\b)", combined_full)
+        )
+        has_ai_processing = bool(
+            any("ai" in s.get("category", "").lower() or "llm" in s.get("category", "").lower() or any(k in s.get("name", "").lower() for k in ["openai", "gemini", "anthropic", "cohere", "groq", "mistral"]) for s in subprocessors)
+            or re.search(r"\b(google\.generativeai|genai|openai|anthropic|langchain|generative_model|llm_model)\b", combined_full)
+        )
+        has_sessions = bool(
+            re.search(r"\b(secret_key|express-session|flask_session|cookie_secret|session)\b", combined_full)
+        )
+
+        # Extract concrete file upload fields & allowed extensions
+        upload_field_names = list(dict.fromkeys(
+            re.findall(r"request\.files\s*(?:\[\s*['\"]([^'\"]+)['\"]\s*\]|\.get\(\s*['\"]([^'\"]+)['\"])", code_text)
+        ))
+        flat_upload_fields = [t[0] or t[1] for t in upload_field_names if (t[0] or t[1])]
+        ext_match = re.search(r"ALLOWED_EXTENSIONS\s*=\s*\{([^}]+)\}", code_text)
+        uploaded_file_types = [e.strip().strip("'\"").upper() for e in ext_match.group(1).split(",")] if ext_match else []
+        if not uploaded_file_types and has_file_uploads:
+            for ext_cand in ["PDF", "DOCX", "DOC", "CSV", "XLSX"]:
+                if re.search(r"\b" + ext_cand.lower() + r"\b", combined_full):
+                    uploaded_file_types.append(ext_cand)
+
+        detected_ai_providers = [
+            s.get("name") for s in subprocessors
+            if "ai" in s.get("category", "").lower() or "llm" in s.get("category", "").lower()
+        ]
+        if not detected_ai_providers and has_ai_processing:
+            if "gemini" in combined_full or "generativeai" in combined_full:
+                detected_ai_providers.append("Google Gemini AI")
+            elif "openai" in combined_full:
+                detected_ai_providers.append("OpenAI LLM")
+
         # Determine Data Subjects with strict word boundaries
-        data_subjects = ["Platform Users / Registered Customers"]
+        data_subjects = ["Platform Users & Application Operators"] if (has_file_uploads and not has_auth) else ["Platform Users / Registered Customers"]
         if any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["tenant", "renter", "student", "guest", "roommate"]):
             data_subjects.append("Tenants, Renters & Prospective Guests")
-        if any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["landlord", "host", "property_owner", "owner"]):
+        if any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["landlord", "host", "property_owner"]):
             data_subjects.append("Property Owners, Landlords & Hosts")
         if any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["practitioner", "doctor", "healer", "astrologer", "consultant"]):
             data_subjects.append("External Practitioners / Professional Consultants")
@@ -604,23 +675,25 @@ class GitHubRepoExtractor:
         if any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["child", "minor", "parental_consent", "underage"]):
             data_subjects.append("Minors / Family Members (Parental Consent Required)")
 
-        # Determine Primary Processing Purposes
-        processing_purposes = [
-            "User Identity Authentication & Account Management",
-            "Core Application Service Delivery & User Experience"
-        ]
-        if any("payment" in r.get("endpoint", "").lower() or "billing" in r.get("endpoint", "").lower() for r in routes) or any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["stripe", "razorpay", "billing"]):
+        # Determine Primary Processing Purposes STRICTLY from detected signals
+        processing_purposes = []
+        if has_auth:
+            processing_purposes.append("User Identity Authentication & Account Management")
+        processing_purposes.append("Core Application Service Delivery & Operational Processing")
+        if has_file_uploads:
+            ftype_str = "/".join(uploaded_file_types) if uploaded_file_types else "Documents/Files"
+            processing_purposes.append(f"Uploaded Document & File Ingestion ({ftype_str} parsing & temporary server handling)")
+        if has_ai_processing:
+            ai_label = ", ".join(detected_ai_providers) if detected_ai_providers else "External AI/LLM API"
+            processing_purposes.append(f"Automated AI Data Extraction & Analysis ({ai_label})")
+        if has_payments:
             processing_purposes.append("Payment Card Processing, Invoicing & Financial Accounting")
-        if any(re.search(r"\b(consult|booking|appointment)\b", r.get("endpoint", "").lower()) for r in routes) or bool(re.search(r"\b(booking|rental|listing|stay)\b", combined_text)):
+        if "Real Estate" in top_domain or bool(re.search(r"\b(rental|landlord|property_listing|villa|stay)\b", combined_text)):
             processing_purposes.append("Rental Property Listing, Booking Reservation & Stay Management")
-        if bool(re.search(r"\b(review|rating|comment)\b", combined_text)):
-            processing_purposes.append("User Reviews, Property Ratings & Community Feedback")
-        if any("mapbox" in s.get("name", "").lower() for s in subprocessors) or bool(re.search(r"\b(map|mapbox|location|geometry)\b", combined_text)):
-            processing_purposes.append("Interactive Property Mapping & Geolocation Visualization (Mapbox)")
-        if any("cloudinary" in s.get("name", "").lower() for s in subprocessors) or bool(re.search(r"\b(cloudinary|photo|upload|image)\b", combined_text)):
-            processing_purposes.append("Media Storage, Listing Photo Uploads & CDN Delivery (Cloudinary)")
-        if any("openai" in s.get("name", "").lower() for s in subprocessors) or any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["openai", "llm", "copilot", "prompt"]):
-            processing_purposes.append("Automated AI Question Summarization & Context Analysis (OpenAI / LLM)")
+        if any("mapbox" in s.get("name", "").lower() for s in subprocessors) or bool(re.search(r"\b(mapbox|leaflet|googlemaps)\b", combined_full)):
+            processing_purposes.append("Interactive Property Mapping & Geolocation Visualization")
+        if any("cloudinary" in s.get("name", "").lower() for s in subprocessors) or "cloudinary" in combined_full:
+            processing_purposes.append("Media Storage & CDN Image Delivery (Cloudinary)")
         if any(re.search(r"\b" + re.escape(w) + r"\b", combined_text) for w in ["health_symptoms", "diagnosis", "biometric"]):
             processing_purposes.append("Processing of Sensitive Profile Context (Explicit Consent Art 9)")
 
@@ -638,7 +711,17 @@ class GitHubRepoExtractor:
             "applicable_jurisdictions": jurisdictions,
             "inferred_special_category": any(
                 k in combined_text for k in ["health", "kundli", "spiritual", "medical", "biometric"]
-            )
+            ),
+            "detected_capabilities": {
+                "has_auth": has_auth,
+                "has_payments": has_payments,
+                "has_file_uploads": has_file_uploads,
+                "has_ai_processing": has_ai_processing,
+                "has_sessions": has_sessions,
+                "upload_field_names": flat_upload_fields,
+                "uploaded_file_types": uploaded_file_types,
+                "detected_ai_providers": detected_ai_providers
+            }
         }
 
     # ==============================================================
